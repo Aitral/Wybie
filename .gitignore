@@ -1,0 +1,18 @@
+# Entorno y secretos
+.env
+.env.local
+.env.*.local
+
+# Backend (Rust)
+backend/target/
+backend/data/
+
+# Frontend (Node / Vite)
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# Sistema operativo / IDE
+.DS_Store
+Thumbs.db
+*.log
