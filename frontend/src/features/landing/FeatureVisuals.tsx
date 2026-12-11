@@ -1,5 +1,4 @@
 import { Camera, Pencil, Search } from "lucide-react";
-import { GarmentArtwork } from "../../components/ui/GarmentArtwork";
 
 export function UploadFeatureVisual() {
   return (
@@ -38,29 +37,25 @@ export function BgRemoverFeatureVisual() {
       </div>
 
       <div className="grid grid-cols-2 gap-3">
-        <div className="bg-[#ECECE8] brutal-border p-4 text-center space-y-2">
+        <div className="bg-[#ECECE8] brutal-border p-3 text-center space-y-2">
           <span className="inline-block font-mono-tech text-[10px] font-bold uppercase px-1.5 py-0.5 bg-[#FFFFFF] border border-[#0A0A0A]">
             Original
           </span>
-          <GarmentArtwork
-            imageUrl="demo://outerwear"
-            name="Prenda original"
-            category="outerwear"
-            colorHint="carbón"
-            compact
+          <img
+            src="/images/landing/denim-jacket-raw.jpg"
+            alt="Chamarra denim en fotografía original con fondo doméstico"
+            className="w-full h-36 object-cover brutal-border bg-[#FFFFFF]"
           />
         </div>
 
-        <div className="drafting-grid brutal-border p-4 text-center space-y-2">
+        <div className="drafting-grid brutal-border p-3 text-center space-y-2">
           <span className="inline-block font-mono-tech text-[10px] font-bold uppercase px-1.5 py-0.5 bg-[#0047AB] text-[#FFFFFF]">
             Sin fondo
           </span>
-          <GarmentArtwork
-            imageUrl="demo://outerwear"
-            name="Prenda sin fondo"
-            category="outerwear"
-            colorHint="azul klein"
-            compact
+          <img
+            src="/images/landing/denim-jacket-clean.jpg"
+            alt="Chamarra denim con fondo recortado"
+            className="w-full h-36 object-contain mix-blend-multiply mx-auto"
           />
         </div>
       </div>
@@ -85,11 +80,10 @@ export function CategorizerFeatureVisual() {
         <span className="absolute top-3 left-3 font-mono-tech text-[11px] font-bold uppercase px-2 py-0.5 bg-[#FFFFFF] brutal-border">
           Inferiores
         </span>
-        <GarmentArtwork
-          imageUrl="demo://bottom"
-          name="Pantalón sastre pinzas"
-          category="bottom"
-          colorHint="carbón"
+        <img
+          src="/images/landing/trousers-charcoal.jpg"
+          alt="Pantalón sastre pinzas gris carbón"
+          className="w-full h-48 object-contain mix-blend-multiply mx-auto"
         />
       </div>
 
@@ -127,13 +121,11 @@ export function ScoutFeatureVisual() {
 
       <div className="bg-[#FFFFFF] brutal-border p-3 flex items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="drafting-grid brutal-border p-2 shrink-0">
-            <GarmentArtwork
-              imageUrl="demo://shoes"
-              name="Mocasín suela track piel"
-              category="shoes"
-              colorHint="negro"
-              compact
+          <div className="w-16 h-16 bg-[#FFFFFF] brutal-border p-1 shrink-0">
+            <img
+              src="/images/landing/loafers-black.jpg"
+              alt="Mocasín suela track piel negro"
+              className="w-full h-full object-contain"
             />
           </div>
           <div className="min-w-0">
@@ -164,13 +156,25 @@ export function OutfitsFeatureVisual() {
 
       <div className="drafting-grid border-b-2 border-[#0A0A0A] p-4 grid grid-cols-3 gap-2">
         <div className="bg-[#FFFFFF] brutal-border p-2 text-center">
-          <GarmentArtwork imageUrl="demo://outerwear" name="Chamarra" category="outerwear" colorHint="azul klein" compact />
+          <img
+            src="/images/landing/denim-jacket-clean.jpg"
+            alt="Chamarra denim oversized"
+            className="w-full h-24 object-contain mx-auto"
+          />
         </div>
         <div className="bg-[#FFFFFF] brutal-border p-2 text-center">
-          <GarmentArtwork imageUrl="demo://top" name="Camiseta" category="top" colorHint="blanco" compact />
+          <img
+            src="/images/landing/tee-white.jpg"
+            alt="Camiseta blanca boxy"
+            className="w-full h-24 object-contain mx-auto"
+          />
         </div>
         <div className="bg-[#FFFFFF] brutal-border p-2 text-center">
-          <GarmentArtwork imageUrl="demo://shoes" name="Botín" category="shoes" colorHint="negro" compact />
+          <img
+            src="/images/landing/boots-black.jpg"
+            alt="Botín negro de piel"
+            className="w-full h-24 object-contain mx-auto"
+          />
         </div>
       </div>
 

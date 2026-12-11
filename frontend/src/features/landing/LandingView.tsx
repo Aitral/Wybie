@@ -1,6 +1,5 @@
 import { ArrowRight, Plus, Sparkles } from "lucide-react";
 import { BrutalButton } from "../../components/ui/BrutalPrimitives";
-import { GarmentArtwork } from "../../components/ui/GarmentArtwork";
 import { FeatureSections, type WorkspaceView } from "./FeatureSections";
 
 interface LandingViewProps {
@@ -26,9 +25,9 @@ export function LandingView({ garmentCount, onNavigate }: LandingViewProps) {
           </h1>
 
           <p className="font-mono-tech text-sm leading-relaxed text-[#555552] max-w-xl">
-            Sube fotos de tu ropa, pega enlaces de tiendas o elige ocasión y clima. Nuestra IA
-            recorta fondos, categoriza prendas, busca piezas en línea y arma outfits listos con lo
-            que ya tienes.
+            Sube fotos de tu ropa, pega enlaces de tiendas o escribe con tus propias palabras qué
+            outfit buscas. Nuestra IA recorta fondos, categoriza prendas, busca piezas en línea y
+            arma outfits listos con lo que ya tienes.
           </p>
 
           <div className="flex flex-wrap gap-3">
@@ -85,11 +84,10 @@ export function LandingView({ garmentCount, onNavigate }: LandingViewProps) {
               <span className="absolute top-3 right-3 font-mono-tech text-[11px] font-bold uppercase px-2 py-0.5 bg-[#0047AB] text-[#FFFFFF] brutal-border">
                 Sin fondo
               </span>
-              <GarmentArtwork
-                imageUrl="demo://outerwear"
-                name="Chamarra denim oversized"
-                category="outerwear"
-                colorHint="azul klein"
+              <img
+                src="/images/landing/denim-jacket-clean.jpg"
+                alt="Chamarra denim oversized azul Klein"
+                className="w-full h-56 sm:h-64 object-contain mix-blend-multiply mx-auto"
               />
             </div>
 

@@ -24,6 +24,11 @@ import {
   setAuthToken,
   uploadGarmentFile,
 } from "../src/services/client.ts";
+import {
+  buildOutfitRequest,
+  inferSeasonFromText,
+  MAX_FREE_PROMPT_LEN,
+} from "../src/features/outfits/outfitRequest.ts";
 import { buildDemoOutfits, DEMO_INITIAL_GARMENTS } from "../src/services/demoData.ts";
 import { pollJob } from "../src/services/jobs.ts";
 import type {
@@ -452,5 +457,112 @@ describe("Autenticación y manejo de token", () => {
     const uploadHeaders = new Headers(uploadCalls[0]?.init?.headers);
     assert.equal(uploadHeaders.get("Authorization"), "Bearer tok_closet_99");
     assert.equal(uploadHeaders.get("Content-Type"), null);
+  });
+});
+
+describe("Creador de outfits (texto libre, imagen y botones rápidos)", () => {
+  it("inferSeasonFromText detecta estaciones en español y usa fallback", () => {
+    assert.equal(inferSeasonFromText("Cena fresca de otoño con lluvia", "verano"), "otono");
+    assert.equal(inferSeasonFromText("Día de calor en la playa", "otono"), "verano");
+    assert.equal(inferSeasonFromText("Noche con frío de invierno", "primavera"), "invierno");
+    assert.equal(inferSeasonFromText("Salida casual minimalista", "primavera"), "primavera");
+  });
+
+  it("buildOutfitRequest arma petición por texto libre sin botones rápidos", () => {
+    const res = buildOutfitRequest({
+      mode: "text",
+      freePrompt: "Cena minimalista de verano al aire libre",
+      referenceUrl: null,
+      useQuickControls: false,
+      occasion: "Oficina creativa",
+      season: "otono",
+      style: "Editorial",
+      anchorIds: ["g_01"],
+    });
+
+    assert.equal(res.ok, true);
+    if (res.ok) {
+      assert.equal(res.request.occasion, "Cena minimalista de verano al aire libre");
+      assert.equal(res.request.season, "verano");
+      assert.equal(res.request.style, "Libre");
+      assert.deepEqual(res.request.anchor_garment_ids, ["g_01"]);
+    }
+  });
+
+  it("buildOutfitRequest arma petición por imagen con y sin nota opcional", () => {
+    const sinNota = buildOutfitRequest({
+      mode: "image",
+      freePrompt: "",
+      referenceUrl: "/uploads/ref-1.png",
+      useQuickControls: false,
+      occasion: "Diario",
+      season: "otono",
+      style: "Editorial",
+      anchorIds: [],
+    });
+    assert.equal(sinNota.ok, true);
+    if (sinNota.ok) {
+      assert.equal(sinNota.request.reference_image_url, "/uploads/ref-1.png");
+      assert.equal(sinNota.request.style, "Referencia visual");
+    }
+
+    const conNota = buildOutfitRequest({
+      mode: "image",
+      freePrompt: "Para noche fría",
+      referenceUrl: "/uploads/ref-2.png",
+      useQuickControls: false,
+      occasion: "Diario",
+      season: "primavera",
+      style: "Editorial",
+      anchorIds: [],
+    });
+    assert.equal(conNota.ok, true);
+    if (conNota.ok) {
+      assert.equal(conNota.request.occasion, "Para noche fría");
+      assert.equal(conNota.request.season, "invierno");
+    }
+  });
+
+  it("buildOutfitRequest recurre a botones rápidos o rechaza entrada vacía o excedida", () => {
+    const emptyText = buildOutfitRequest({
+      mode: "text",
+      freePrompt: "   ",
+      referenceUrl: null,
+      useQuickControls: false,
+      occasion: "Diario",
+      season: "otono",
+      style: "Minimalista",
+      anchorIds: [],
+    });
+    assert.equal(emptyText.ok, false);
+
+    const tooLong = buildOutfitRequest({
+      mode: "text",
+      freePrompt: "a".repeat(MAX_FREE_PROMPT_LEN + 1),
+      referenceUrl: null,
+      useQuickControls: false,
+      occasion: "Diario",
+      season: "otono",
+      style: "Minimalista",
+      anchorIds: [],
+    });
+    assert.equal(tooLong.ok, false);
+
+    const quickFallback = buildOutfitRequest({
+      mode: "text",
+      freePrompt: "",
+      referenceUrl: null,
+      useQuickControls: true,
+      occasion: "Noche",
+      season: "otono",
+      style: "Editorial",
+      anchorIds: ["g_02"],
+    });
+    assert.equal(quickFallback.ok, true);
+    if (quickFallback.ok) {
+      assert.equal(quickFallback.request.occasion, "Noche");
+      assert.equal(quickFallback.request.style, "Editorial");
+      assert.deepEqual(quickFallback.request.anchor_garment_ids, ["g_02"]);
+    }
   });
 });

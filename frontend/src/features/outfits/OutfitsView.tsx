@@ -1,15 +1,16 @@
-import { ImageUp, Sparkles } from "lucide-react";
+import { ImageUp, SlidersHorizontal, Sparkles, Type } from "lucide-react";
 import { type ChangeEvent, useRef, useState } from "react";
 import { BrutalButton, EmptyState } from "../../components/ui/BrutalPrimitives";
-import { GarmentArtwork } from "../../components/ui/GarmentArtwork";
-import {
-  ALLOWED_IMAGE_TYPES,
-  MAX_UPLOAD_BYTES,
-  OCCASIONS,
-  SEASON_LABELS,
-  STYLES,
-} from "../../constants";
+import { ALLOWED_IMAGE_TYPES, MAX_UPLOAD_BYTES, OCCASIONS, STYLES } from "../../constants";
+import { resolveAssetUrl } from "../../services/client";
 import type { Garment, OutfitProposal, OutfitRequest, Season } from "../../types/api";
+import { OutfitProposalCard } from "./OutfitProposalCard";
+import { OutfitQuickControls } from "./OutfitQuickControls";
+import {
+  buildOutfitRequest,
+  MAX_FREE_PROMPT_LEN,
+  type OutfitInputMode,
+} from "./outfitRequest";
 
 interface OutfitsViewProps {
   garments: Garment[];
@@ -20,7 +21,7 @@ interface OutfitsViewProps {
   onJumpToScout: (query: string) => void;
 }
 
-const SEASONS_LIST: readonly Season[] = ["primavera", "verano", "otono", "invierno"];
+const MIN_CLOSET_GARMENTS = 2;
 
 export function OutfitsView({
   garments,
@@ -31,13 +32,15 @@ export function OutfitsView({
   onJumpToScout,
 }: OutfitsViewProps) {
   const refInput = useRef<HTMLInputElement | null>(null);
+  const [inputMode, setInputMode] = useState<OutfitInputMode>("text");
+  const [freePrompt, setFreePrompt] = useState<string>("");
+  const [referenceUrl, setReferenceUrl] = useState<string | null>(null);
+  const [showQuickControls, setShowQuickControls] = useState<boolean>(Boolean(initialAnchorId));
   const [occasion, setOccasion] = useState<string>(OCCASIONS[0]);
   const [season, setSeason] = useState<Season>("otono");
   const [style, setStyle] = useState<string>(STYLES[0]);
-  const [anchorIds, setAnchorIds] = useState<string[]>(
-    initialAnchorId ? [initialAnchorId] : [],
-  );
-  const [referenceUrl, setReferenceUrl] = useState<string | null>(null);
+  const [anchorIds, setAnchorIds] = useState<string[]>(initialAnchorId ? [initialAnchorId] : []);
+  const [uploadingRef, setUploadingRef] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -55,35 +58,47 @@ export function OutfitsView({
     if (!file) return;
 
     if (file.size === 0 || file.size > MAX_UPLOAD_BYTES || !ALLOWED_IMAGE_TYPES.includes(file.type)) {
-      setErrorMsg("Usa una foto de referencia JPG, PNG o WEBP de máximo 8 MB.");
+      setErrorMsg("Usa una foto de inspiración JPG, PNG o WEBP de máximo 8 MB.");
       return;
     }
 
+    setUploadingRef(true);
     setErrorMsg(null);
     try {
       const url = await onUploadReference(file);
       setReferenceUrl(url);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "No se pudo subir la referencia.");
+      setErrorMsg(err instanceof Error ? err.message : "No se pudo subir la imagen.");
+    } finally {
+      setUploadingRef(false);
     }
   }
 
   async function handleGenerate() {
-    if (garments.length < 2) {
+    if (garments.length < MIN_CLOSET_GARMENTS) {
       setErrorMsg("Necesitas al menos 2 prendas en tu clóset para generar un lookbook.");
+      return;
+    }
+
+    const built = buildOutfitRequest({
+      mode: inputMode,
+      freePrompt,
+      referenceUrl,
+      useQuickControls: showQuickControls,
+      occasion,
+      season,
+      style,
+      anchorIds,
+    });
+    if (!built.ok) {
+      setErrorMsg(built.error);
       return;
     }
 
     setLoading(true);
     setErrorMsg(null);
     try {
-      await onGenerateOutfits({
-        anchor_garment_ids: anchorIds,
-        occasion,
-        season,
-        style,
-        reference_image_url: referenceUrl,
-      });
+      await onGenerateOutfits(built.request);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "No se pudo generar el lookbook.");
     } finally {
@@ -103,122 +118,152 @@ export function OutfitsView({
       </div>
 
       <div className="brutal-card p-5 space-y-5">
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          <div className="space-y-2">
-            <span className="block font-mono-tech text-xs font-bold uppercase">Ocasión</span>
-            <div className="flex flex-wrap gap-2">
-              {OCCASIONS.map((item) => (
-                <button
-                  key={item}
-                  type="button"
-                  onClick={() => setOccasion(item)}
-                  className={`brutal-btn px-3 py-1.5 font-mono-tech text-xs font-bold uppercase ${
-                    occasion === item
-                      ? "bg-[#0A0A0A] text-[#FFFFFF]"
-                      : "bg-[#F7F7F5] text-[#0A0A0A]"
-                  }`}
-                >
-                  {item}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <span className="block font-mono-tech text-xs font-bold uppercase">Temporada</span>
-            <div className="flex flex-wrap gap-2">
-              {SEASONS_LIST.map((item) => (
-                <button
-                  key={item}
-                  type="button"
-                  onClick={() => setSeason(item)}
-                  className={`brutal-btn px-3 py-1.5 font-mono-tech text-xs font-bold uppercase ${
-                    season === item
-                      ? "bg-[#0A0A0A] text-[#FFFFFF]"
-                      : "bg-[#F7F7F5] text-[#0A0A0A]"
-                  }`}
-                >
-                  {SEASON_LABELS[item]}
-                </button>
-              ))}
-            </div>
-          </div>
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => { setInputMode("text"); setErrorMsg(null); }}
+            className={`brutal-btn min-h-[44px] px-4 py-2 font-mono-tech text-xs font-bold uppercase flex items-center justify-center gap-2 ${
+              inputMode === "text" ? "bg-[#0047AB] text-[#FFFFFF]" : "bg-[#F7F7F5] text-[#0A0A0A]"
+            }`}
+          >
+            <Type className="w-4 h-4" />
+            Por texto libre
+          </button>
+          <button
+            type="button"
+            onClick={() => { setInputMode("image"); setErrorMsg(null); }}
+            className={`brutal-btn min-h-[44px] px-4 py-2 font-mono-tech text-xs font-bold uppercase flex items-center justify-center gap-2 ${
+              inputMode === "image" ? "bg-[#0047AB] text-[#FFFFFF]" : "bg-[#F7F7F5] text-[#0A0A0A]"
+            }`}
+          >
+            <ImageUp className="w-4 h-4" />
+            Por imagen
+          </button>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          <div className="space-y-2">
-            <span className="block font-mono-tech text-xs font-bold uppercase">Estilo</span>
-            <div className="flex flex-wrap gap-2">
-              {STYLES.map((item) => (
-                <button
-                  key={item}
-                  type="button"
-                  onClick={() => setStyle(item)}
-                  className={`brutal-btn px-3 py-1.5 font-mono-tech text-xs font-bold uppercase ${
-                    style === item
-                      ? "bg-[#0047AB] text-[#FFFFFF]"
-                      : "bg-[#F7F7F5] text-[#0A0A0A]"
-                  }`}
-                >
-                  {item}
-                </button>
-              ))}
-            </div>
-          </div>
+        <input
+          ref={refInput}
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          onChange={(e) => void handleReferencePick(e)}
+          className="hidden"
+        />
 
+        {inputMode === "text" ? (
           <div className="space-y-2">
-            <span className="block font-mono-tech text-xs font-bold uppercase">
-              Imagen de referencia (opcional)
-            </span>
-            <input
-              ref={refInput}
-              type="file"
-              accept="image/jpeg,image/png,image/webp"
-              onChange={(e) => void handleReferencePick(e)}
-              className="hidden"
+            <label htmlFor="outfit-free-prompt" className="block font-mono-tech text-xs font-bold uppercase">
+              Describe el outfit o plan que tienes en mente
+            </label>
+            <textarea
+              id="outfit-free-prompt"
+              rows={3}
+              value={freePrompt}
+              maxLength={MAX_FREE_PROMPT_LEN}
+              onChange={(e) => setFreePrompt(e.target.value)}
+              placeholder="Ej. Cena minimalista en noche fresca de otoño, quiero usar algo cómodo con tonos neutros..."
+              className="w-full p-3 bg-[#FFFFFF] brutal-border font-mono-tech text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-[#0047AB]"
             />
-            <div className="flex flex-wrap items-center gap-2">
-              <BrutalButton variant="surface" onClick={() => refInput.current?.click()}>
-                <ImageUp className="w-4 h-4" />
-                {referenceUrl ? "Referencia cargada" : "Subir referencia"}
-              </BrutalButton>
-              {referenceUrl && (
-                <button
-                  type="button"
-                  onClick={() => setReferenceUrl(null)}
-                  className="min-h-[44px] font-mono-tech text-xs font-bold uppercase text-[#C92A2A] cursor-pointer"
-                >
-                  Quitar
-                </button>
-              )}
+            <div className="flex items-center justify-between font-mono-tech text-[11px] text-[#555552]">
+              <span>Escribe con tus propias palabras; nuestra IA arma opciones con tu clóset.</span>
+              <div className="flex items-center gap-3 shrink-0">
+                {freePrompt.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setFreePrompt("")}
+                    className="font-bold uppercase text-[#C92A2A] cursor-pointer"
+                  >
+                    Limpiar
+                  </button>
+                )}
+                <span className="tabular-nums">{freePrompt.length}/{MAX_FREE_PROMPT_LEN}</span>
+              </div>
             </div>
           </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="drafting-grid brutal-border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              {referenceUrl ? (
+                <div className="flex items-center gap-4">
+                  <img
+                    src={resolveAssetUrl(referenceUrl)}
+                    alt="Imagen de inspiración cargada"
+                    className="w-20 h-20 object-cover bg-[#FFFFFF] brutal-border shrink-0"
+                  />
+                  <div className="space-y-1">
+                    <div className="font-mono-tech text-xs font-bold uppercase text-[#0047AB]">
+                      Imagen de inspiración lista
+                    </div>
+                    <p className="font-mono-tech text-[11px] text-[#555552]">
+                      Nuestra IA usará su vibra, paleta y silueta para armar tus looks.
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  <div className="font-display text-sm uppercase">Sube una foto de inspiración</div>
+                  <p className="font-mono-tech text-[11px] text-[#555552]">
+                    Look de referencia, pasarela o foto guardada · JPG, PNG o WEBP (máx. 8 MB).
+                  </p>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <BrutalButton variant="surface" disabled={uploadingRef} onClick={() => refInput.current?.click()}>
+                  <ImageUp className="w-4 h-4" />
+                  {uploadingRef ? "Subiendo..." : referenceUrl ? "Cambiar foto" : "Subir foto"}
+                </BrutalButton>
+                {referenceUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setReferenceUrl(null)}
+                    className="min-h-[44px] px-2 font-mono-tech text-xs font-bold uppercase text-[#C92A2A] cursor-pointer"
+                  >
+                    Quitar
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="outfit-image-note" className="block font-mono-tech text-xs font-bold uppercase">
+                Nota adicional sobre la imagen (opcional)
+              </label>
+              <input
+                id="outfit-image-note"
+                type="text"
+                value={freePrompt}
+                maxLength={MAX_FREE_PROMPT_LEN}
+                onChange={(e) => setFreePrompt(e.target.value)}
+                placeholder="Ej. Adaptar este estilo para oficina o clima lluvioso..."
+                className="w-full p-2.5 bg-[#FFFFFF] brutal-border font-mono-tech text-xs focus:outline-none focus:ring-2 focus:ring-[#0047AB]"
+              />
+            </div>
+          </div>
+        )}
+
+        <div className="bg-[#ECECE8] brutal-border p-3 flex flex-wrap items-center justify-between gap-3">
+          <span className="font-mono-tech text-xs font-bold uppercase text-[#0A0A0A]">
+            ¿No quieres escribir?
+          </span>
+          <BrutalButton variant="surface" onClick={() => setShowQuickControls((prev) => !prev)}>
+            <SlidersHorizontal className="w-4 h-4" />
+            {showQuickControls ? "Ocultar botones rápidos" : "Usar botones rápidos"}
+          </BrutalButton>
         </div>
 
-        <div className="space-y-2">
-          <span className="block font-mono-tech text-xs font-bold uppercase">
-            Fijar hasta 2 prendas ancla del clóset (opcional)
-          </span>
-          <div className="flex flex-wrap gap-2">
-            {garments.slice(0, 8).map((item) => {
-              const selected = anchorIds.includes(item.id);
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => toggleAnchor(item.id)}
-                  className={`brutal-btn px-3 py-1.5 font-mono-tech text-xs font-bold ${
-                    selected
-                      ? "bg-[#0047AB] text-[#FFFFFF]"
-                      : "bg-[#F7F7F5] text-[#0A0A0A]"
-                  }`}
-                >
-                  {item.name}
-                </button>
-              );
-            })}
-          </div>
-        </div>
+        {showQuickControls && (
+          <OutfitQuickControls
+            occasion={occasion}
+            season={season}
+            style={style}
+            anchorIds={anchorIds}
+            garments={garments}
+            onOccasionChange={setOccasion}
+            onSeasonChange={setSeason}
+            onStyleChange={setStyle}
+            onToggleAnchor={toggleAnchor}
+          />
+        )}
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t-2 border-[#0A0A0A]">
           <span className="font-mono-tech text-xs text-[#555552]">
@@ -228,7 +273,7 @@ export function OutfitsView({
               "Nuestra IA combina únicamente prendas reales de tu clóset."
             )}
           </span>
-          <BrutalButton variant="accent" disabled={loading} onClick={() => void handleGenerate()}>
+          <BrutalButton variant="accent" disabled={loading || uploadingRef} onClick={() => void handleGenerate()}>
             <Sparkles className="w-4 h-4" />
             {loading ? "Generando..." : "Generar lookbook"}
           </BrutalButton>
@@ -238,78 +283,19 @@ export function OutfitsView({
       {outfits.length === 0 ? (
         <EmptyState
           title="Tu lookbook editorial está listo"
-          description="Elige ocasión, temporada y prendas ancla para que nuestra IA arme combinaciones reales."
+          description="Describe el outfit que buscas, sube una foto de inspiración o abre los botones rápidos."
         />
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          {outfits.map((proposal, idx) => {
-            const pieces = proposal.garment_ids
-              .map((id) => garments.find((g) => g.id === id))
-              .filter((g): g is Garment => Boolean(g));
-            return (
-              <article key={proposal.id} className="brutal-card flex flex-col">
-                <div className="bg-[#0A0A0A] text-[#FFFFFF] px-4 py-3 flex items-center justify-between gap-2">
-                  <span className="font-display text-base uppercase">
-                    LOOK 0{idx + 1} · {proposal.title}
-                  </span>
-                  <div className="flex gap-1.5">
-                    {proposal.palette.map((hex, cIdx) => (
-                      <span
-                        key={`${hex}-${cIdx}`}
-                        className="w-4 h-4 border border-[#FFFFFF] inline-block"
-                        style={{ backgroundColor: hex }}
-                      />
-                    ))}
-                  </div>
-                </div>
-
-                <div className="drafting-grid border-b-2 border-[#0A0A0A] p-4 grid grid-cols-3 gap-2">
-                  {pieces.map((piece) => (
-                    <div key={piece.id} className="bg-[#FFFFFF] brutal-border p-2 text-center">
-                      <GarmentArtwork
-                        imageUrl={piece.image_url}
-                        name={piece.name}
-                        category={piece.category}
-                        colorHint={piece.colors[0]}
-                        compact
-                      />
-                      <div className="font-mono-tech text-[11px] font-bold uppercase mt-1 truncate">
-                        {piece.name}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="p-4 space-y-4 flex-1 flex flex-col justify-between">
-                  <p className="font-mono-tech text-xs leading-relaxed">
-                    {proposal.editorial_note}
-                  </p>
-                  {proposal.missing_piece_query ? (
-                    <div className="p-3 bg-[#ECECE8] brutal-border flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <span className="font-mono-tech text-xs font-bold uppercase text-[#C92A2A] block">
-                          Pieza sugerida faltante
-                        </span>
-                        <span className="font-mono-tech text-xs font-bold">
-                          {proposal.missing_piece_query}
-                        </span>
-                      </div>
-                      <BrutalButton
-                        variant="accent"
-                        onClick={() => onJumpToScout(proposal.missing_piece_query ?? "")}
-                      >
-                        Buscar esta pieza
-                      </BrutalButton>
-                    </div>
-                  ) : (
-                    <div className="font-mono-tech text-xs font-bold uppercase text-[#555552]">
-                      100% armado con prendas de tu clóset
-                    </div>
-                  )}
-                </div>
-              </article>
-            );
-          })}
+          {outfits.map((proposal, idx) => (
+            <OutfitProposalCard
+              key={proposal.id}
+              index={idx}
+              proposal={proposal}
+              garments={garments}
+              onJumpToScout={onJumpToScout}
+            />
+          ))}
         </div>
       )}
     </section>

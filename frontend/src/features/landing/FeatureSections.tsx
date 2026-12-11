@@ -72,7 +72,7 @@ const FEATURE_SECTIONS: readonly FeatureSectionSpec[] = [
     eyebrow: "Función 05 · Creador de outfits",
     title: "Creador de outfits con tu inventario real.",
     description:
-      "Elige ocasión, temporada, estilo, hasta dos prendas ancla o una foto de inspiración para recibir un Lookbook armado únicamente con tu ropa real.",
+      "Describe libremente qué outfit quieres, sube una imagen de inspiración o usa los botones rápidos de ocasión, temporada y estilo para recibir un Lookbook armado con tu ropa real.",
     highlights: ["Detecta piezas faltantes del look", "Salto directo al Buscador"],
     ctaLabel: "Crear outfits",
     target: "outfits",
