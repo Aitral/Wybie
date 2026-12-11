@@ -146,6 +146,11 @@ pub struct CreateGarmentFromUrlRequest {
     pub image_url: String,
     pub title_hint: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateGarmentRequest {
+    pub name: String,
+}
 ```
 
 ### 3.2 `backend/src/models/job.rs`
@@ -270,6 +275,10 @@ export interface CreateGarmentFromUrlRequest {
   title_hint?: string | null;
 }
 
+export interface UpdateGarmentRequest {
+  name: string;
+}
+
 export type JobStatus = "queued" | "processing" | "completed" | "failed";
 
 export interface JobAcceptedResponse {
@@ -335,6 +344,7 @@ Base URL local: `http://localhost:8080` (configurable vía `VITE_API_BASE_URL`).
 | `GET /api/garments` | — | `200` `Garment[]` | `500` |
 | `POST /api/garments/upload` | `multipart/form-data` campo `file` (`image/jpeg`, `image/png`, `image/webp`, máx. `8 MB`) | `202` `JobAcceptedResponse` → al terminar `job.result` = `Garment` | `400` archivo inválido/vacío/grande |
 | `POST /api/garments/from-url` | JSON `CreateGarmentFromUrlRequest` | `202` `JobAcceptedResponse` → `job.result` = `Garment` | `400` URL inválida |
+| `PATCH /api/garments/:id` | Path `id` + JSON `UpdateGarmentRequest` (`name` no vacío, máx. `80` chars) | `200` `Garment` | `400` nombre vacío o largo, `404` prenda no encontrada |
 | `DELETE /api/garments/:id` | Path `id` | `204` sin cuerpo | `404` prenda no encontrada |
 | `POST /api/search` | JSON `SearchRequest` (`mode`: `"text"` \| `"link"`) **o** `multipart/form-data` con campo `file` (para búsqueda por imagen) | `202` `JobAcceptedResponse` → `job.result` = `FoundItem[]` | `400` query vacía o imagen inválida |
 | `POST /api/outfits/generate` | JSON `OutfitRequest` (si hay imagen de referencia, se sube primero con `POST /api/outfits/reference` o `multipart`) | `202` `JobAcceptedResponse` → `job.result` = `OutfitProposal[]` | `400` clóset vacío o parámetros inválidos |
@@ -423,8 +433,8 @@ SERPER_API_KEY=
 
 ## 7. Guía Visual Neo-Brutalismo Editorial (Sub-agente 3)
 
-- **Paleta:** Fondo papel hueso `#F6F3EB`, tinta `#0E0E0E`, superficie tarjeta `#FFFFFF`, acento primario lima `#D4FF00`, acento secundario coral `#FF5436`, estado agente azul cobalto `#234BFF`.
+- **Paleta (Galería Blanca + Azul Klein):** Fondo blanco puro `#FFFFFF`, tinta `#0A0A0A`, superficie tarjeta `#F7F7F5`, superficie secundaria `#ECECE8`, acento primario Azul Klein `#0047AB` (texto `#FFFFFF`), alerta/eliminar `#C92A2A`, texto secundario `#555552`. Sin neón ni violeta/lavanda.
 - **Tipografía:** Display (*Syne* / *Archivo Black*) para encabezados editoriales + Monospace (*Space Mono*) para categorías, tags, precios y pasos de agentes.
-- **Primitivos:** Bordes `2px solid #0E0E0E`, `rounded-none`, sombras duras `4px 4px 0 #0E0E0E`, efecto presión `active:translate-x-[2px] active:translate-y-[2px] active:shadow-none`.
+- **Primitivos:** Bordes `2px solid #0A0A0A`, `rounded-none`, sombras duras `4px 4px 0 #0A0A0A`, hover limpio (`-2px` en tarjetas, sin tilt), efecto presión `active:translate-x-[2px] active:translate-y-[2px] active:shadow-none`.
 - **Responsive:** Barra inferior fija (4 pestañas) en móvil (`< md`); barra superior editorial en desktop (`>= md`).
-- **4 Vistas (cero chat):** `Clóset`, `Ingesta (Modal/Drawer)`, `Buscador (Link | Texto | Imagen)`, `Estudio de Outfits (Lookbook)`.
+- **4 Vistas (cero chat):** `Clóset` (incluye edición rápida del nombre de prenda), `Ingesta (Modal/Drawer)`, `Buscador (Link | Texto | Imagen)`, `Estudio de Outfits (Lookbook)`.

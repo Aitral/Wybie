@@ -68,7 +68,7 @@
 ### `T1.3` — JobManager, Router Axum y Endpoints de Prendas + Jobs
 - **Sub-agente:** Backend Core (Sub-agente 1)
 - **Depende de:** `T1.1`, `T1.2`
-- **Objetivo:** Implementar `jobs/manager.rs` (`Arc<RwLock<HashMap<String, JobState>>>`), `api/mod.rs` (Router, CORS, `ServeDir` para `/uploads` y `/assets/mock`, `GET /api/health`), `api/garments.rs` (`GET /api/garments`, `POST /api/garments/upload`, `DELETE /api/garments/:id`), `api/jobs.rs` (`GET /api/jobs/:id`) y cablear `main.rs` con `MOCK_MODE=true`.
+- **Objetivo:** Implementar `jobs/manager.rs` (`Arc<RwLock<HashMap<String, JobState>>>`), `api/mod.rs` (Router, CORS, `ServeDir` para `/uploads` y `/assets/mock`, `GET /api/health`), `api/garments.rs` (`GET /api/garments`, `POST /api/garments/upload`, `PATCH /api/garments/:id` para renombrar prenda con validación en frontera, `DELETE /api/garments/:id`), `api/jobs.rs` (`GET /api/jobs/:id`) y cablear `main.rs` con `MOCK_MODE=true`.
 - **Archivos permitidos:** `backend/src/jobs/manager.rs`, `backend/src/api/{mod,garments,jobs}.rs`, `backend/src/main.rs`.
 - **Archivos prohibidos:** `backend/src/models/*`, `backend/src/agents/*`, `backend/src/tools/*`, `frontend/*`.
 - **Criterio de aceptación:** `POST /api/garments/upload` devuelve `202` + `job_id`; `GET /api/jobs/:id` progresa hasta `completed` con un `Garment` guardado en `GET /api/garments`.
@@ -92,7 +92,7 @@
 ### `T1.5` — Vistas Clóset e Ingesta de Prenda (Conectadas a `MOCK_MODE`)
 - **Sub-agente:** Frontend (Sub-agente 3)
 - **Depende de:** `T1.4`
-- **Objetivo:** Implementar `features/closet/` (grid de prendas recortadas, filtros por categoría y temporada, detalle con botón eliminar) y `features/upload/` (dropzone + cámara móvil `capture="environment"`, validación de tamaño/MIME en frontera, tarjeta de progreso por pasos del job y actualización automática del clóset).
+- **Objetivo:** Implementar `features/closet/` (grid de prendas recortadas, filtros por categoría y temporada, edición rápida del nombre vía `PATCH /api/garments/:id` y botón eliminar) y `features/upload/` (dropzone + cámara móvil `capture="environment"`, validación de tamaño/MIME en frontera, tarjeta de progreso por pasos del job y actualización automática del clóset).
 - **Archivos permitidos:** `frontend/src/features/closet/*`, `frontend/src/features/upload/*`, `frontend/src/App.tsx`.
 - **Archivos prohibidos:** `frontend/src/types/api.ts`, `backend/*`.
 - **Criterio de aceptación:** Subir una imagen dispara el job, muestra los pasos en español y agrega la prenda al grid al completar.
@@ -211,7 +211,7 @@
 - **Sub-agente:** Orquestador (autoriza cambio de contrato) → Backend Core + Frontend
 - **Depende de:** `T3.1`, `T3.2`, `T3.3`
 - **Objetivo:**
-  1. Edición manual rápida de categoría/color en ficha de prenda (`PATCH /api/garments/:id`).
+  1. Edición manual rápida de categoría y colores en ficha de prenda (ampliando `PATCH /api/garments/:id`).
   2. Visor de maniquí 3D paramétrico básico (sliders de altura, hombros, cintura y cadera) en `frontend/src/features/mannequin/` agregando `three`, `@react-three/fiber` y `@react-three/drei` solo si se aprueba esta tarea.
 - **Archivos permitidos:** `backend/src/api/garments.rs`, `frontend/src/features/closet/*`, `frontend/src/features/mannequin/*`.
 - **Archivos prohibidos:** `backend/src/agents/*`, `backend/src/tools/*`.

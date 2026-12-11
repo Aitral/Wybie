@@ -24,6 +24,10 @@ export interface CreateGarmentFromUrlRequest {
   title_hint?: string | null;
 }
 
+export interface UpdateGarmentRequest {
+  name: string;
+}
+
 export type JobStatus = "queued" | "processing" | "completed" | "failed";
 
 export interface JobAcceptedResponse {

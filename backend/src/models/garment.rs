@@ -37,3 +37,8 @@ pub struct CreateGarmentFromUrlRequest {
     pub image_url: String,
     pub title_hint: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateGarmentRequest {
+    pub name: String,
+}
