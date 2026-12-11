@@ -1,1 +1,177 @@
 @import "tailwindcss";
+
+:root {
+  --paper: #FFFFFF;
+  --ink: #0A0A0A;
+  --surface: #F7F7F5;
+  --soft: #ECECE8;
+  --accent: #0047AB;
+  --accent-ink: #FFFFFF;
+  --danger: #C92A2A;
+  --muted: #555552;
+  --grid-line: rgba(10, 10, 10, 0.06);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+html,
+body {
+  background-color: var(--paper);
+  color: var(--ink);
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  margin: 0;
+  padding: 0;
+}
+
+*,
+*::before,
+*::after {
+  border-radius: 0px;
+}
+
+@layer components {
+  .font-display {
+    font-family: "Syne", ui-sans-serif, system-ui, sans-serif;
+    letter-spacing: -0.03em;
+  }
+
+  .font-mono-tech {
+    font-family: "Space Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  .brutal-border {
+    border: 2px solid var(--ink);
+  }
+
+  .brutal-shadow {
+    box-shadow: 4px 4px 0 var(--ink);
+  }
+
+  .brutal-btn {
+    min-height: 44px;
+    border: 2px solid var(--ink);
+    box-shadow: 3px 3px 0 var(--ink);
+    transition: transform 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
+    touch-action: manipulation;
+    cursor: pointer;
+  }
+
+  .brutal-btn:active {
+    transform: translate(2px, 2px) scale(0.98);
+    box-shadow: 0 0 0 var(--ink);
+  }
+
+  .brutal-card {
+    border: 2px solid var(--ink);
+    background-color: var(--surface);
+    box-shadow: 4px 4px 0 var(--ink);
+    transition: transform 160ms var(--ease-out), box-shadow 160ms var(--ease-out);
+  }
+
+  .drafting-grid {
+    background-color: var(--paper);
+    background-image:
+      linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+    background-size: 16px 16px;
+  }
+
+  .garment-media {
+    transition: transform 180ms var(--ease-out);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .brutal-btn:hover {
+      transform: translate(-1px, -1px);
+      box-shadow: 4px 4px 0 var(--ink);
+    }
+
+    .brutal-card-interactive:hover {
+      transform: translateY(-2px);
+      box-shadow: 6px 6px 0 var(--ink);
+    }
+
+    .brutal-card-interactive:hover .garment-media {
+      transform: scale(1.03);
+    }
+  }
+
+  .brutal-input {
+    width: 100%;
+    min-height: 44px;
+    background-color: var(--soft);
+    color: var(--ink);
+    border: 2px solid var(--ink);
+    padding: 8px 12px;
+  }
+
+  .brutal-input:focus-visible {
+    background-color: var(--paper);
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  .skip-link {
+    position: fixed;
+    left: -9999px;
+    top: 8px;
+    z-index: 60;
+    background: var(--accent);
+    color: var(--accent-ink);
+    border: 2px solid var(--ink);
+    padding: 8px 16px;
+    font-size: 12px;
+  }
+
+  .skip-link:focus-visible {
+    left: 16px;
+  }
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+[data-enter] {
+  animation: view-enter 240ms var(--ease-out) both;
+}
+
+@keyframes view-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes gentle-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-enter] {
+    animation: gentle-fade 160ms ease both;
+  }
+
+  .brutal-btn,
+  .brutal-card,
+  .garment-media {
+    transition: none;
+  }
+
+  .brutal-btn:active,
+  .brutal-card-interactive:hover,
+  .brutal-card-interactive:hover .garment-media {
+    transform: none;
+  }
+}
