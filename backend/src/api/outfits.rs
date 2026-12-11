@@ -217,6 +217,7 @@ mod tests {
     use crate::jobs::manager::JobManager;
     use crate::models::garment::Season;
     use crate::models::job::{JobState, JobStatus};
+    use crate::storage::cache::DiskCache;
     use crate::storage::json_store::JsonStore;
     use crate::storage::seed::seed_closet_if_empty;
 
@@ -248,6 +249,7 @@ mod tests {
 
         AppState {
             store: JsonStore::new(&data_dir),
+            cache: DiskCache::new(&data_dir),
             jobs: JobManager::new(),
             config,
         }

@@ -9,11 +9,12 @@ use axum::http::{header, HeaderValue, Method};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use serde::Serialize;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::services::ServeDir;
 
 use crate::config::AppConfig;
 use crate::jobs::manager::JobManager;
+use crate::storage::cache::DiskCache;
 use crate::storage::json_store::JsonStore;
 
 const MULTIPART_OVERHEAD_BYTES: usize = 256 * 1024;
@@ -40,6 +41,8 @@ const ROUTE_MOCK_ASSETS: &str = "/assets/mock";
 pub struct AppState {
     pub config: AppConfig,
     pub store: JsonStore,
+    #[allow(dead_code)]
+    pub cache: DiskCache,
     pub jobs: JobManager,
 }
 
@@ -100,13 +103,56 @@ fn build_cors_layer(frontend_origin: &str) -> CorsLayer {
         ])
         .allow_headers([header::CONTENT_TYPE, header::ACCEPT]);
 
-    let trimmed = frontend_origin.trim();
-    if trimmed.is_empty() || trimmed == WILDCARD_ORIGIN {
-        return base.allow_origin(Any);
+    match parse_allowed_origins(frontend_origin) {
+        Some(origins) => base.allow_origin(AllowOrigin::list(origins)),
+        None => base.allow_origin(Any),
+    }
+}
+
+fn parse_allowed_origins(raw: &str) -> Option<Vec<HeaderValue>> {
+    let entries: Vec<&str> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .collect();
+
+    if entries.is_empty() || entries.contains(&WILDCARD_ORIGIN) {
+        return None;
     }
 
-    match HeaderValue::from_str(trimmed) {
-        Ok(origin) => base.allow_origin(origin),
-        Err(_) => base.allow_origin(Any),
+    let origins: Vec<HeaderValue> = entries
+        .into_iter()
+        .filter_map(|entry| HeaderValue::from_str(entry).ok())
+        .collect();
+
+    if origins.is_empty() {
+        return None;
+    }
+
+    Some(origins)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_allowed_origins_handles_wildcard_and_empty() {
+        assert!(parse_allowed_origins("").is_none());
+        assert!(parse_allowed_origins("   ").is_none());
+        assert!(parse_allowed_origins("*").is_none());
+        assert!(parse_allowed_origins("http://localhost:5173, *").is_none());
+    }
+
+    #[test]
+    fn parse_allowed_origins_supports_single_and_lan_list() {
+        let single = parse_allowed_origins("http://localhost:5173").unwrap();
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0], "http://localhost:5173");
+
+        let lan = parse_allowed_origins("http://localhost:5173, http://192.168.1.42:5173 ").unwrap();
+        assert_eq!(lan.len(), 2);
+        assert_eq!(lan[0], "http://localhost:5173");
+        assert_eq!(lan[1], "http://192.168.1.42:5173");
     }
 }

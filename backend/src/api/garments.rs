@@ -198,6 +198,7 @@ mod tests {
     use crate::jobs::manager::JobManager;
     use crate::models::garment::Garment;
     use crate::models::job::{JobAcceptedResponse, JobState};
+    use crate::storage::cache::DiskCache;
     use crate::storage::json_store::JsonStore;
 
     fn sample_png() -> Vec<u8> {
@@ -229,6 +230,7 @@ mod tests {
 
         let state = AppState {
             store: JsonStore::new(&config.data_dir),
+            cache: DiskCache::new(&config.data_dir),
             jobs: JobManager::new(),
             config,
         };
