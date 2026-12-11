@@ -58,9 +58,7 @@ Commits limpios: Si sugieres commits, usa Conventional Commits (feat:, fix:, ref
 
 Respeto por la Matriz de Propiedad: Todo trabajo dividido entre sub-agentes (Backend Core, Agentes IA, Frontend) debe respetar estrictamente las rutas permitidas/prohibidas y los contratos definidos en `docs/ARCHITECTURE.md` y `docs/ROADMAP.md`.
 
-Ejecución según disponibilidad local:
-- **Si el entorno local tiene instalado `opencode` y Ollama activo** (verificable con `Get-Command opencode -ErrorAction SilentlyContinue`), el Orquestador puede delegar subtareas puntuales de implementación o pruebas de forma secuencial (nunca en paralelo sobre el mismo directorio) mediante:
-  - Implementación (`coder`): `powershell -Command "$env:XDG_DATA_HOME='$PWD\.opencode_runtime'; $env:XDG_STATE_HOME='$PWD\.opencode_runtime'; Add-Content .qwen_live.log \"`n=== [CODER] $(Get-Date -Format 'HH:mm:ss') ===\"; opencode run --agent coder \"<instruccion_con_rutas_y_contratos>\" 2>&1 | Tee-Object -FilePath .qwen_live.log -Append"`
-  - Pruebas (`tester`): `powershell -Command "$env:XDG_DATA_HOME='$PWD\.opencode_runtime'; $env:XDG_STATE_HOME='$PWD\.opencode_runtime'; Add-Content .qwen_live.log \"`n=== [TESTER] $(Get-Date -Format 'HH:mm:ss') ===\"; opencode run --agent tester \"<instruccion_de_pruebas>\" 2>&1 | Tee-Object -FilePath .qwen_live.log -Append"`
-- **Si el entorno NO tiene `opencode` ni modelos locales** (por ejemplo, otros colaboradores del equipo), el Orquestador o agente principal ejecuta directamente las tareas de `docs/ROADMAP.md` o usa los sub-agentes nativos de su propio IDE/CLI sin intentar invocar `opencode` ni Ollama.
-- **Revisión obligatoria:** Independientemente de qué sub-agente ejecute la tarea, el Orquestador debe revisar los archivos generados y correr el comando de verificación correspondiente antes de marcar una tarea como completada.
+Ejecución según el entorno:
+- **Entorno 100% local con OpenCode + Ollama:** El agente `orchestrator` ejecuta las tareas del roadmap de forma **secuencial** (un sub-agente a la vez para evitar saturar VRAM) delegando la implementación a `@coder` y las pruebas a `@tester` mediante la herramienta nativa `task` de OpenCode.
+- **Entornos sin modelos locales (colaboradores):** El desarrollador ejecuta las tareas de `docs/ROADMAP.md` directamente desde su IDE/CLI o mediante sub-agentes en la nube.
+- **Revisión obligatoria:** Antes de dar por terminada una tarea, el Orquestador debe ejecutar el comando de verificación definido en `docs/ROADMAP.md`.
