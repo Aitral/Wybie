@@ -1,7 +1,9 @@
 import type { GarmentCategory, Season } from "./types/api.ts";
 
 const envVars = (import.meta as { env?: Record<string, string | undefined> }).env;
-export const API_BASE_URL: string = envVars?.VITE_API_BASE_URL ?? "";
+export const API_BASE_URL: string = (envVars?.VITE_API_BASE_URL ?? "")
+  .trim()
+  .replace(/\/+$/, "");
 
 export const JOB_POLL_INTERVAL_MS = 1000;
 export const JOB_POLL_MAX_ATTEMPTS = 45;
