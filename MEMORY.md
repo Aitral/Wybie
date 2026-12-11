@@ -16,4 +16,4 @@ Archivo de contexto persistente entre sesiones. Contiene el resumen de lo realiz
 
 ---
 
-<!-- Registra aquí el resumen de cada sesión únicamente cuando el usuario lo solicite. -->
+<!-- Registra aquí el resumen de cada sesión únicamente cuando el usuario lo solicite. -->.
