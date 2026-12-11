@@ -156,3 +156,6 @@ mod tests {
         assert_eq!(lan[1], "http://192.168.1.42:5173");
     }
 }
+
+#[cfg(test)]
+mod e2e_tests;
