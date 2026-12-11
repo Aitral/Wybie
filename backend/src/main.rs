@@ -31,6 +31,8 @@ async fn main() {
         config,
     };
 
+    seed_mock_closet(&state).await;
+
     let router = build_router(state.clone());
     let listener = match tokio::net::TcpListener::bind(&address).await {
         Ok(bound) => bound,
@@ -56,4 +58,16 @@ fn init_tracing() {
     let filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(DEFAULT_LOG_FILTER));
     tracing_subscriber::fmt().with_env_filter(filter).init();
+}
+
+async fn seed_mock_closet(state: &AppState) {
+    if !state.config.mock_mode {
+        return;
+    }
+
+    match crate::storage::seed::seed_closet_if_empty(&state.store).await {
+        Ok(0) => {}
+        Ok(count) => tracing::info!(count, "Clóset inicial sembrado en MOCK_MODE"),
+        Err(err) => tracing::warn!(detail = %err, "No se pudo sembrar el clóset inicial"),
+    }
 }

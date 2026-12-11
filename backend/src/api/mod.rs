@@ -1,5 +1,8 @@
 pub mod garments;
+pub mod garments_from_url;
 pub mod jobs;
+pub mod outfits;
+pub mod search;
 
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{header, HeaderValue, Method};
@@ -22,7 +25,12 @@ const HEALTH_STATUS_OK: &str = "ok";
 const ROUTE_HEALTH: &str = "/api/health";
 const ROUTE_GARMENTS: &str = "/api/garments";
 const ROUTE_GARMENTS_UPLOAD: &str = "/api/garments/upload";
+const ROUTE_GARMENTS_FROM_URL: &str = "/api/garments/from-url";
 const ROUTE_GARMENT_BY_ID: &str = "/api/garments/{id}";
+const ROUTE_SEARCH: &str = "/api/search";
+const ROUTE_OUTFITS: &str = "/api/outfits";
+const ROUTE_OUTFITS_GENERATE: &str = "/api/outfits/generate";
+const ROUTE_OUTFITS_REFERENCE: &str = "/api/outfits/reference";
 const ROUTE_JOB_BY_ID: &str = "/api/jobs/{id}";
 const ROUTE_UPLOADS: &str = "/uploads";
 const ROUTE_MOCK_ASSETS: &str = "/assets/mock";
@@ -55,9 +63,17 @@ pub fn build_router(state: AppState) -> Router {
         .route(ROUTE_GARMENTS, get(garments::list_garments))
         .route(ROUTE_GARMENTS_UPLOAD, post(garments::upload_garment))
         .route(
+            ROUTE_GARMENTS_FROM_URL,
+            post(garments_from_url::create_garment_from_url),
+        )
+        .route(
             ROUTE_GARMENT_BY_ID,
             patch(garments::update_garment_name).delete(garments::delete_garment),
         )
+        .route(ROUTE_SEARCH, post(search::search_garments))
+        .route(ROUTE_OUTFITS, get(outfits::list_outfits))
+        .route(ROUTE_OUTFITS_GENERATE, post(outfits::generate_outfits))
+        .route(ROUTE_OUTFITS_REFERENCE, post(outfits::upload_reference))
         .route(ROUTE_JOB_BY_ID, get(jobs::get_job))
         .nest_service(ROUTE_UPLOADS, ServeDir::new(uploads_dir))
         .nest_service(ROUTE_MOCK_ASSETS, ServeDir::new(MOCK_ASSETS_DIR))
