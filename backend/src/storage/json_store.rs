@@ -31,6 +31,13 @@ impl JsonStore {
         }
     }
 
+    /// Crea un almacén aislado para un usuario bajo `<data_dir>/users/<user_id>`.
+    pub fn for_user(&self, user_id: &str) -> Self {
+        let base_dir = self.closet_path.parent().unwrap_or_else(|| Path::new("."));
+        let safe_id = sanitize_user_id(user_id);
+        Self::new(&base_dir.join("users").join(safe_id))
+    }
+
     pub async fn list_garments(&self) -> Result<Vec<Garment>, AppError> {
         let _guard = self.lock.read().await;
         read_json_vec(&self.closet_path).await
@@ -93,6 +100,18 @@ impl JsonStore {
     }
 }
 
+fn sanitize_user_id(user_id: &str) -> String {
+    let cleaned: String = user_id
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_')
+        .collect();
+    if cleaned.is_empty() {
+        "_invalid_user".to_string()
+    } else {
+        cleaned
+    }
+}
+
 fn validate_garment_name(raw_name: &str) -> Result<String, AppError> {
     let trimmed = raw_name.trim();
     if trimmed.is_empty() {
@@ -111,7 +130,7 @@ fn validate_garment_name(raw_name: &str) -> Result<String, AppError> {
     Ok(trimmed.to_string())
 }
 
-async fn read_json_vec<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>, AppError> {
+pub(crate) async fn read_json_vec<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>, AppError> {
     let bytes = match tokio::fs::read(path).await {
         Ok(content) => content,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -131,7 +150,7 @@ async fn read_json_vec<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>, AppEr
     })
 }
 
-async fn write_json_atomic<T: Serialize>(path: &Path, items: &[T]) -> Result<(), AppError> {
+pub(crate) async fn write_json_atomic<T: Serialize>(path: &Path, items: &[T]) -> Result<(), AppError> {
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await.map_err(|err| {
             AppError::internal(
@@ -289,6 +308,49 @@ mod tests {
         assert_eq!(added.len(), 2);
         assert_eq!(listed.len(), 2);
         assert_eq!(listed[1].title, "Minimalista oficina");
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[tokio::test]
+    async fn for_user_isolates_closets_and_outfits() {
+        let (dir, store) = create_test_store();
+        let store_a = store.for_user("user-a");
+        let store_b = store.for_user("user-b");
+
+        store_a
+            .add_garment(sample_garment("ga-1", "Chaqueta A"))
+            .await
+            .unwrap();
+        store_a
+            .add_outfits(vec![sample_outfit("oa-1", "Look A")])
+            .await
+            .unwrap();
+
+        store_b
+            .add_garment(sample_garment("gb-1", "Pantalón B"))
+            .await
+            .unwrap();
+        store_b
+            .add_outfits(vec![sample_outfit("ob-1", "Look B")])
+            .await
+            .unwrap();
+
+        let garments_a = store_a.list_garments().await.unwrap();
+        let garments_b = store_b.list_garments().await.unwrap();
+        let outfits_a = store_a.list_outfits().await.unwrap();
+        let outfits_b = store_b.list_outfits().await.unwrap();
+
+        assert_eq!(garments_a.len(), 1);
+        assert_eq!(garments_a[0].id, "ga-1");
+        assert_eq!(garments_b.len(), 1);
+        assert_eq!(garments_b[0].id, "gb-1");
+        assert_eq!(outfits_a.len(), 1);
+        assert_eq!(outfits_a[0].id, "oa-1");
+        assert_eq!(outfits_b.len(), 1);
+        assert_eq!(outfits_b[0].id, "ob-1");
+        assert!(store.list_garments().await.unwrap().is_empty());
+        assert!(store.list_outfits().await.unwrap().is_empty());
+
         let _ = tokio::fs::remove_dir_all(&dir).await;
     }
 }

@@ -7,14 +7,22 @@ import {
   validateImageMeta,
 } from "../src/constants.ts";
 import {
+  AUTH_TOKEN_STORAGE_KEY,
   checkHealth,
   deleteGarmentApi,
   fetchGarments,
+  fetchMeApi,
   generateOutfitsApi,
+  getAuthToken,
   importGarmentFromUrl,
+  loginApi,
+  logoutApi,
+  registerApi,
   renameGarment,
   resolveAssetUrl,
   searchGarmentsTextOrLink,
+  setAuthToken,
+  uploadGarmentFile,
 } from "../src/services/client.ts";
 import { buildDemoOutfits, DEMO_INITIAL_GARMENTS } from "../src/services/demoData.ts";
 import { pollJob } from "../src/services/jobs.ts";
@@ -24,6 +32,7 @@ import type {
   JobStatus,
   OutfitRequest,
 } from "../src/types/api.ts";
+import type { AuthResponse, AuthUser } from "../src/types/auth.ts";
 
 interface RecordedCall {
   url: string;
@@ -34,6 +43,7 @@ const originalFetch = globalThis.fetch;
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  setAuthToken(null);
 });
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -319,5 +329,128 @@ describe("Validaciones de frontera y demoData", () => {
         assert.equal(closetIds.has(id), true);
       }
     }
+  });
+});
+
+describe("Autenticación y manejo de token", () => {
+  it("setAuthToken y getAuthToken funcionan en memoria sin window y limpian al pasar null", () => {
+    assert.equal(typeof window, "undefined");
+    assert.equal(getAuthToken(), null);
+
+    setAuthToken("  tok_mem_123  ");
+    assert.equal(getAuthToken(), "tok_mem_123");
+
+    setAuthToken(null);
+    assert.equal(getAuthToken(), null);
+  });
+
+  it("setAuthToken y getAuthToken persisten y limpian en window.localStorage cuando existe", () => {
+    const store = new Map<string, string>();
+    const fakeStorage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => { store.set(key, value); },
+      removeItem: (key: string) => { store.delete(key); },
+    };
+    Object.defineProperty(globalThis, "window", {
+      value: { localStorage: fakeStorage },
+      configurable: true,
+    });
+
+    try {
+      setAuthToken("tok_storage_1");
+      assert.equal(store.get(AUTH_TOKEN_STORAGE_KEY), "tok_storage_1");
+      assert.equal(getAuthToken(), "tok_storage_1");
+
+      setAuthToken(null);
+      assert.equal(store.has(AUTH_TOKEN_STORAGE_KEY), false);
+      assert.equal(getAuthToken(), null);
+    } finally {
+      Reflect.deleteProperty(globalThis, "window");
+    }
+  });
+
+  it("registerApi envía POST /api/auth/register y retorna AuthResponse", async () => {
+    const expected: AuthResponse = {
+      token: "tok_reg_1",
+      user: { id: "u_1", name: "Ana", email: "ana@wybie.test" },
+    };
+    const calls = mockFetch(() => jsonResponse(expected, 201));
+
+    const res = await registerApi({
+      name: "Ana",
+      email: "ana@wybie.test",
+      password: "secreto123",
+    });
+
+    assert.deepEqual(res, expected);
+    assert.equal(calls[0]?.url, `${API_BASE_URL}/api/auth/register`);
+    assert.equal(calls[0]?.init?.method, "POST");
+    assert.deepEqual(JSON.parse(String(calls[0]?.init?.body)), {
+      name: "Ana",
+      email: "ana@wybie.test",
+      password: "secreto123",
+    });
+  });
+
+  it("loginApi envía POST /api/auth/login y propaga error 401", async () => {
+    const expected: AuthResponse = {
+      token: "tok_login_1",
+      user: { id: "u_1", name: "Ana", email: "ana@wybie.test" },
+    };
+    const calls = mockFetch(() => jsonResponse(expected, 200));
+
+    const res = await loginApi({ email: "ana@wybie.test", password: "secreto123" });
+    assert.deepEqual(res, expected);
+    assert.equal(calls[0]?.url, `${API_BASE_URL}/api/auth/login`);
+    assert.equal(calls[0]?.init?.method, "POST");
+
+    mockFetch(() => jsonResponse({ error: "Credenciales inválidas." }, 401));
+    await assert.rejects(
+      () => loginApi({ email: "ana@wybie.test", password: "mal" }),
+      { message: "Credenciales inválidas." },
+    );
+  });
+
+  it("fetchMeApi y logoutApi envían Authorization Bearer token", async () => {
+    setAuthToken("tok_session_42");
+    const user: AuthUser = { id: "u_42", name: "Lucía", email: "lucia@wybie.test" };
+    const meCalls = mockFetch(() => jsonResponse(user, 200));
+
+    const me = await fetchMeApi();
+    assert.deepEqual(me, user);
+    assert.equal(meCalls[0]?.url, `${API_BASE_URL}/api/auth/me`);
+    assert.equal(new Headers(meCalls[0]?.init?.headers).get("Authorization"), "Bearer tok_session_42");
+
+    const logoutCalls = mockFetch(() => new Response(null, { status: 204 }));
+    await assert.doesNotReject(() => logoutApi());
+    assert.equal(logoutCalls[0]?.url, `${API_BASE_URL}/api/auth/logout`);
+    assert.equal(logoutCalls[0]?.init?.method, "POST");
+    assert.equal(
+      new Headers(logoutCalls[0]?.init?.headers).get("Authorization"),
+      "Bearer tok_session_42",
+    );
+  });
+
+  it("inyecta Authorization Bearer en fetchGarments y uploadGarmentFile sin romper FormData", async () => {
+    setAuthToken("tok_closet_99");
+
+    const closetCalls = mockFetch(() => jsonResponse([makeGarment()], 200));
+    await fetchGarments();
+    assert.equal(
+      new Headers(closetCalls[0]?.init?.headers).get("Authorization"),
+      "Bearer tok_closet_99",
+    );
+
+    const uploadCalls = mockFetch(() => jsonResponse({ job_id: "job_up_99" }, 202));
+    const file = new File(["img"], "chamarra.png", { type: "image/png" });
+    const accepted = await uploadGarmentFile(file);
+
+    assert.deepEqual(accepted, { job_id: "job_up_99" });
+    assert.equal(uploadCalls[0]?.url, `${API_BASE_URL}/api/garments/upload`);
+    assert.equal(uploadCalls[0]?.init?.method, "POST");
+    assert.equal(uploadCalls[0]?.init?.body instanceof FormData, true);
+    const uploadHeaders = new Headers(uploadCalls[0]?.init?.headers);
+    assert.equal(uploadHeaders.get("Authorization"), "Bearer tok_closet_99");
+    assert.equal(uploadHeaders.get("Content-Type"), null);
   });
 });

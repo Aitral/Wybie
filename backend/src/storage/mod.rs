@@ -1,4 +1,6 @@
+pub mod auth_store;
 pub mod cache;
+pub mod crypto;
 pub mod files;
 pub mod json_store;
 pub mod seed;

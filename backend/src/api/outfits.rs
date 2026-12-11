@@ -1,18 +1,20 @@
 use std::collections::HashSet;
 
 use axum::extract::{Multipart, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::api::auth::resolve_request_store;
 use crate::api::AppState;
 use crate::error::AppError;
 use crate::models::garment::Garment;
 use crate::models::job::JobAcceptedResponse;
 use crate::models::outfit::{OutfitProposal, OutfitRequest};
 use crate::storage::files::save_raw_image;
+use crate::storage::json_store::JsonStore;
 
 pub const MIN_CLOSET_FOR_OUTFITS: usize = 2;
 
@@ -45,15 +47,21 @@ pub struct ReferenceImageResponse {
 }
 
 /// Lista todas las propuestas de outfits guardadas.
-pub async fn list_outfits(State(state): State<AppState>) -> Result<Json<Vec<OutfitProposal>>, AppError> {
-    Ok(Json(state.store.list_outfits().await?))
+pub async fn list_outfits(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<OutfitProposal>>, AppError> {
+    let store = resolve_request_store(&state, &headers).await?;
+    Ok(Json(store.list_outfits().await?))
 }
 
 /// Valida y guarda una imagen de referencia para usarla al generar outfits.
 pub async fn upload_reference(
     State(state): State<AppState>,
+    headers: HeaderMap,
     multipart: Multipart,
 ) -> Result<Json<ReferenceImageResponse>, AppError> {
+    let _store = resolve_request_store(&state, &headers).await?;
     let bytes = extract_upload_bytes(multipart).await?;
     let ref_id = format!("{REF_IMAGE_PREFIX}{}", Uuid::new_v4());
     let (_, raw_url, _) = save_raw_image(&state.config.data_dir, &ref_id, &bytes, state.config.max_upload_bytes).await?;
@@ -63,10 +71,12 @@ pub async fn upload_reference(
 /// Valida la solicitud y encola la generación asíncrona de propuestas de outfits.
 pub async fn generate_outfits(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(payload): Json<OutfitRequest>,
 ) -> Result<(StatusCode, Json<JobAcceptedResponse>), AppError> {
+    let store = resolve_request_store(&state, &headers).await?;
     let validated = validate_outfit_request(payload)?;
-    let closet = state.store.list_garments().await?;
+    let closet = store.list_garments().await?;
     if closet.len() < MIN_CLOSET_FOR_OUTFITS {
         return Err(AppError::bad_request(MIN_CLOSET_ERROR));
     }
@@ -74,7 +84,9 @@ pub async fn generate_outfits(
     let job_id_for_task = job_id.clone();
 
     // TODO(T2.2): conectar agents::stylist::run_stylist cuando se integre feat/ai-agents
-    tokio::spawn(async move { run_mock_stylist_job(state, job_id_for_task, validated, closet).await });
+    tokio::spawn(async move {
+        run_mock_stylist_job(state, store, job_id_for_task, validated, closet).await;
+    });
     Ok((StatusCode::ACCEPTED, Json(JobAcceptedResponse { job_id })))
 }
 
@@ -128,8 +140,14 @@ fn validate_reference_url(raw: &str) -> Result<String, AppError> {
     Ok(trimmed.to_string())
 }
 
-async fn run_mock_stylist_job(state: AppState, job_id: String, request: OutfitRequest, closet: Vec<Garment>) {
-    match process_mock_outfits(&state, &job_id, &request, &closet).await {
+async fn run_mock_stylist_job(
+    state: AppState,
+    store: JsonStore,
+    job_id: String,
+    request: OutfitRequest,
+    closet: Vec<Garment>,
+) {
+    match process_mock_outfits(&state, &store, &job_id, &request, &closet).await {
         Ok(value) => state.jobs.complete(&job_id, STEP_LOOKBOOK_READY, value).await,
         Err(err) => {
             if let AppError::Internal { ref internal_detail, .. } = err {
@@ -142,6 +160,7 @@ async fn run_mock_stylist_job(state: AppState, job_id: String, request: OutfitRe
 
 async fn process_mock_outfits(
     state: &AppState,
+    store: &JsonStore,
     job_id: &str,
     request: &OutfitRequest,
     closet: &[Garment],
@@ -149,7 +168,7 @@ async fn process_mock_outfits(
     state.jobs.set_processing(job_id, STEP_ANALYZING_CLOSET, PROGRESS_ANALYZING).await;
     let proposals = build_mock_proposals(request, closet);
     state.jobs.set_processing(job_id, STEP_BUILDING_LOOKBOOK, PROGRESS_BUILDING_LOOKBOOK).await;
-    let saved = state.store.add_outfits(proposals).await?;
+    let saved = store.add_outfits(proposals).await?;
     serde_json::to_value(&saved).map_err(|err| AppError::internal(SERIALIZATION_ERROR, err.to_string()))
 }
 
@@ -217,6 +236,7 @@ mod tests {
     use crate::jobs::manager::JobManager;
     use crate::models::garment::Season;
     use crate::models::job::{JobState, JobStatus};
+    use crate::storage::auth_store::AuthStore;
     use crate::storage::cache::DiskCache;
     use crate::storage::json_store::JsonStore;
     use crate::storage::seed::seed_closet_if_empty;
@@ -249,6 +269,7 @@ mod tests {
 
         AppState {
             store: JsonStore::new(&data_dir),
+            auth: AuthStore::new(&data_dir),
             cache: DiskCache::new(&data_dir),
             jobs: JobManager::new(),
             config,

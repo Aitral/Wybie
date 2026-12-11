@@ -1,16 +1,15 @@
 import { useState } from "react";
 import { ToastBanner } from "./components/ui/BrutalPrimitives";
+import { AuthView } from "./features/auth/AuthView";
 import { ClosetView } from "./features/closet/ClosetView";
 import type { WorkspaceView } from "./features/landing/FeatureSections";
 import { LandingView } from "./features/landing/LandingView";
 import { OutfitsView } from "./features/outfits/OutfitsView";
 import { ScoutView } from "./features/scout/ScoutView";
 import { UploadView } from "./features/upload/UploadView";
-import { useWybieWorkspace } from "./hooks/useWybieWorkspace";
+import { type ActiveView, useWybieWorkspace } from "./hooks/useWybieWorkspace";
 
-type AppView = "landing" | WorkspaceView;
-
-const DESKTOP_TABS: readonly { id: AppView; label: string }[] = [
+const DESKTOP_TABS: readonly { id: ActiveView; label: string }[] = [
   { id: "landing", label: "Inicio" },
   { id: "closet", label: "01 Clóset" },
   { id: "upload", label: "02 Subir prenda" },
@@ -26,24 +25,24 @@ const MOBILE_TABS: readonly { id: WorkspaceView; label: string }[] = [
 ];
 
 export function App() {
-  const [activeView, setActiveView] = useState<AppView>("landing");
   const [scoutQuery, setScoutQuery] = useState<string>("");
   const [anchorId, setAnchorId] = useState<string | null>(null);
   const workspace = useWybieWorkspace();
 
-  function navigateTo(view: AppView) {
-    setActiveView(view);
-    window.scrollTo({ top: 0, behavior: "auto" });
-  }
-
   function handleUseInOutfit(garmentId: string) {
     setAnchorId(garmentId);
-    navigateTo("outfits");
+    workspace.navigateTo("outfits");
   }
 
   function handleJumpToScout(query: string) {
     setScoutQuery(query);
-    navigateTo("scout");
+    workspace.navigateTo("scout");
+  }
+
+  function handleLogoutClick() {
+    setScoutQuery("");
+    setAnchorId(null);
+    void workspace.handleLogout();
   }
 
   return (
@@ -55,7 +54,7 @@ export function App() {
       <header className="sticky top-0 z-30 bg-[#FFFFFF] border-b-2 border-[#0A0A0A] px-4 md:px-6 py-3 flex items-center justify-between gap-4">
         <button
           type="button"
-          onClick={() => navigateTo("landing")}
+          onClick={() => workspace.navigateTo("landing")}
           aria-label="Volver al inicio de Wybie"
           className="flex items-center gap-3 text-left bg-transparent border-0 p-0 cursor-pointer"
         >
@@ -72,12 +71,12 @@ export function App() {
 
         <nav className="hidden lg:flex items-center gap-2" aria-label="Navegación principal">
           {DESKTOP_TABS.map((tab) => {
-            const active = activeView === tab.id;
+            const active = workspace.activeView === tab.id;
             return (
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => navigateTo(tab.id)}
+                onClick={() => workspace.navigateTo(tab.id)}
                 className={`brutal-btn px-3.5 py-2 font-mono-tech text-xs font-bold uppercase ${
                   active
                     ? "bg-[#0047AB] text-[#FFFFFF]"
@@ -90,41 +89,78 @@ export function App() {
           })}
         </nav>
 
-        <span className="inline-flex items-center gap-2 font-mono-tech text-[11px] font-bold uppercase px-2.5 py-1.5 bg-[#F7F7F5] brutal-border">
-          <span className="w-2.5 h-2.5 inline-block bg-[#0047AB]" />
-          WYBIE IA
-        </span>
+        <div className="flex items-center gap-2">
+          {workspace.user ? (
+            <>
+              <span className="hidden sm:inline-flex items-center gap-2 font-mono-tech text-[11px] font-bold uppercase px-2.5 py-1.5 bg-[#F7F7F5] brutal-border max-w-[160px]">
+                <span className="w-2 h-2 shrink-0 inline-block bg-[#0047AB]" />
+                <span className="truncate">{workspace.user.name}</span>
+              </span>
+              <button
+                type="button"
+                onClick={handleLogoutClick}
+                className="brutal-btn px-3 py-2 bg-[#F7F7F5] text-[#0A0A0A] font-mono-tech text-xs font-bold uppercase"
+              >
+                Salir
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => workspace.navigateTo("auth")}
+              className={`brutal-btn px-3.5 py-2 font-mono-tech text-xs font-bold uppercase ${
+                workspace.activeView === "auth"
+                  ? "bg-[#0047AB] text-[#FFFFFF]"
+                  : "bg-[#F7F7F5] text-[#0A0A0A]"
+              }`}
+            >
+              Entrar
+            </button>
+          )}
+        </div>
       </header>
 
       <main
         id="contenido-principal"
         className="flex-1 w-full max-w-6xl mx-auto px-4 md:px-6 pt-6 pb-24 lg:pb-12"
       >
-        {activeView === "landing" && (
+        {workspace.activeView === "landing" && (
           <LandingView
-            garmentCount={workspace.garments.length}
-            onNavigate={(view) => navigateTo(view)}
+            garmentCount={workspace.user ? workspace.garments.length : 0}
+            onNavigate={(view) => workspace.navigateTo(view)}
           />
         )}
 
-        {activeView === "closet" && (
+        {workspace.activeView === "auth" && (
+          <AuthView
+            loading={workspace.authPending}
+            apiError={workspace.authError}
+            hasPendingTarget={workspace.pendingView !== null}
+            onLogin={workspace.handleLogin}
+            onRegister={workspace.handleRegister}
+            onClearError={workspace.clearAuthError}
+            onCancel={() => workspace.navigateTo("landing")}
+          />
+        )}
+
+        {workspace.user && workspace.activeView === "closet" && (
           <ClosetView
             garments={workspace.garments}
-            onGoUpload={() => navigateTo("upload")}
+            onGoUpload={() => workspace.navigateTo("upload")}
             onRename={workspace.handleRename}
             onDelete={workspace.handleDelete}
             onUseInOutfit={handleUseInOutfit}
           />
         )}
 
-        {activeView === "upload" && (
+        {workspace.user && workspace.activeView === "upload" && (
           <UploadView
             onUploadFile={workspace.handleUploadFile}
-            onGoCloset={() => navigateTo("closet")}
+            onGoCloset={() => workspace.navigateTo("closet")}
           />
         )}
 
-        {activeView === "scout" && (
+        {workspace.user && workspace.activeView === "scout" && (
           <ScoutView
             initialQuery={scoutQuery}
             onSearchTextOrLink={workspace.handleSearchTextOrLink}
@@ -133,7 +169,7 @@ export function App() {
           />
         )}
 
-        {activeView === "outfits" && (
+        {workspace.user && workspace.activeView === "outfits" && (
           <OutfitsView
             garments={workspace.garments}
             outfits={workspace.outfits}
@@ -150,12 +186,12 @@ export function App() {
         className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-[#FFFFFF] border-t-2 border-[#0A0A0A] grid grid-cols-4"
       >
         {MOBILE_TABS.map((tab) => {
-          const active = activeView === tab.id;
+          const active = workspace.activeView === tab.id;
           return (
             <button
               key={tab.id}
               type="button"
-              onClick={() => navigateTo(tab.id)}
+              onClick={() => workspace.navigateTo(tab.id)}
               className={`min-h-[48px] py-2 font-mono-tech text-[11px] font-bold uppercase border-r last:border-r-0 border-[#0A0A0A] cursor-pointer ${
                 active
                   ? "bg-[#0047AB] text-[#FFFFFF]"

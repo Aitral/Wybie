@@ -17,6 +17,7 @@ use crate::models::garment::{Garment, Season};
 use crate::models::job::{ApiErrorResponse, JobAcceptedResponse, JobState, JobStatus};
 use crate::models::outfit::{OutfitProposal, OutfitRequest};
 use crate::models::search::{FoundItem, SearchMode, SearchRequest};
+use crate::storage::auth_store::{AuthResponse, AuthStore, AuthUser};
 use crate::storage::cache::DiskCache;
 use crate::storage::json_store::JsonStore;
 use crate::storage::seed::seed_closet_if_empty;
@@ -59,6 +60,7 @@ async fn spawn_full_server() -> (String, PathBuf, JoinHandle<()>) {
 
     let state = AppState {
         store,
+        auth: AuthStore::new(&config.data_dir),
         cache: DiskCache::new(&config.data_dir),
         jobs: JobManager::new(),
         config,
@@ -407,6 +409,148 @@ async fn e2e_cors_preflight_and_frontier_validation() {
         .await
         .expect("POST from-url inválido");
     assert_eq!(bad_from_url.status(), StatusCode::BAD_REQUEST);
+
+    cleanup(data_dir, handle).await;
+}
+
+#[tokio::test]
+async fn e2e_multi_user_auth_and_isolated_closets() {
+    let (base_url, data_dir, handle) = spawn_full_server().await;
+    let client = test_client();
+
+    // 1. Registro de Ana + verificación de /api/auth/me
+    let ana_reg_res = client
+        .post(format!("{base_url}/api/auth/register"))
+        .json(&json!({
+            "name": "Ana",
+            "email": "ana@wybie.app",
+            "password": "password123"
+        }))
+        .send()
+        .await
+        .expect("POST /api/auth/register Ana");
+    assert_eq!(ana_reg_res.status(), StatusCode::CREATED);
+    let ana_auth: AuthResponse = ana_reg_res.json().await.expect("AuthResponse Ana");
+
+    let me_res = client
+        .get(format!("{base_url}/api/auth/me"))
+        .bearer_auth(&ana_auth.token)
+        .send()
+        .await
+        .expect("GET /api/auth/me Ana");
+    assert_eq!(me_res.status(), StatusCode::OK);
+    let me_user: AuthUser = me_res.json().await.expect("AuthUser Ana");
+    assert_eq!(me_user, ana_auth.user);
+
+    // 2. Creación de prenda desde URL con token de Ana + polling
+    let from_url_res = client
+        .post(format!("{base_url}/api/garments/from-url"))
+        .bearer_auth(&ana_auth.token)
+        .json(&json!({
+            "image_url": "https://cdn.tienda.example/blusa-ana.png",
+            "title_hint": "Blusa seda Ana"
+        }))
+        .send()
+        .await
+        .expect("POST /api/garments/from-url Ana");
+    assert_eq!(from_url_res.status(), StatusCode::ACCEPTED);
+    let from_url_job: JobAcceptedResponse = from_url_res.json().await.expect("job_id Ana");
+    poll_job_completed(&client, &base_url, &from_url_job.job_id).await;
+
+    let ana_garments: Vec<Garment> = client
+        .get(format!("{base_url}/api/garments"))
+        .bearer_auth(&ana_auth.token)
+        .send()
+        .await
+        .expect("GET /api/garments Ana")
+        .json()
+        .await
+        .expect("Garment[] Ana");
+    assert_eq!(ana_garments.len(), 1);
+    assert_eq!(ana_garments[0].name, "Blusa seda Ana");
+
+    // 3. Registro de Luis + clóset aislado vacío
+    let luis_reg_res = client
+        .post(format!("{base_url}/api/auth/register"))
+        .json(&json!({
+            "name": "Luis",
+            "email": "luis@wybie.app",
+            "password": "password456"
+        }))
+        .send()
+        .await
+        .expect("POST /api/auth/register Luis");
+    assert_eq!(luis_reg_res.status(), StatusCode::CREATED);
+    let luis_auth: AuthResponse = luis_reg_res.json().await.expect("AuthResponse Luis");
+
+    let luis_garments: Vec<Garment> = client
+        .get(format!("{base_url}/api/garments"))
+        .bearer_auth(&luis_auth.token)
+        .send()
+        .await
+        .expect("GET /api/garments Luis")
+        .json()
+        .await
+        .expect("Garment[] Luis");
+    assert!(luis_garments.is_empty());
+
+    // 4. Token inválido devuelve 401 en /api/auth/me y /api/garments
+    let bad_me = client
+        .get(format!("{base_url}/api/auth/me"))
+        .bearer_auth("token-invalido")
+        .send()
+        .await
+        .expect("GET /api/auth/me token inválido");
+    assert_eq!(bad_me.status(), StatusCode::UNAUTHORIZED);
+
+    let bad_garments = client
+        .get(format!("{base_url}/api/garments"))
+        .bearer_auth("token-invalido")
+        .send()
+        .await
+        .expect("GET /api/garments token inválido");
+    assert_eq!(bad_garments.status(), StatusCode::UNAUTHORIZED);
+
+    // 5. Logout de Ana invalida token viejo y nuevo login conserva su clóset
+    let logout_res = client
+        .post(format!("{base_url}/api/auth/logout"))
+        .bearer_auth(&ana_auth.token)
+        .send()
+        .await
+        .expect("POST /api/auth/logout Ana");
+    assert_eq!(logout_res.status(), StatusCode::NO_CONTENT);
+
+    let old_token_me = client
+        .get(format!("{base_url}/api/auth/me"))
+        .bearer_auth(&ana_auth.token)
+        .send()
+        .await
+        .expect("GET /api/auth/me token revocado");
+    assert_eq!(old_token_me.status(), StatusCode::UNAUTHORIZED);
+
+    let relogin_res = client
+        .post(format!("{base_url}/api/auth/login"))
+        .json(&json!({
+            "email": "ana@wybie.app",
+            "password": "password123"
+        }))
+        .send()
+        .await
+        .expect("POST /api/auth/login Ana");
+    assert_eq!(relogin_res.status(), StatusCode::OK);
+    let ana_relogin: AuthResponse = relogin_res.json().await.expect("AuthResponse relogin Ana");
+
+    let ana_garments_after: Vec<Garment> = client
+        .get(format!("{base_url}/api/garments"))
+        .bearer_auth(&ana_relogin.token)
+        .send()
+        .await
+        .expect("GET /api/garments Ana tras relogin")
+        .json()
+        .await
+        .expect("Garment[] Ana tras relogin");
+    assert_eq!(ana_garments_after.len(), 1);
+    assert_eq!(ana_garments_after[0].name, "Blusa seda Ana");
 
     cleanup(data_dir, handle).await;
 }

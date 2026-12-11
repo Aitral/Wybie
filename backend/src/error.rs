@@ -11,6 +11,7 @@ use crate::models::job::ApiErrorResponse;
 pub enum AppError {
     BadRequest(String),
     NotFound(String),
+    Unauthorized(String),
     Internal {
         user_message: String,
         internal_detail: String,
@@ -28,6 +29,11 @@ impl AppError {
         Self::NotFound(msg.into())
     }
 
+    /// Construye un error de autenticación o sesión inválida (`401 Unauthorized`).
+    pub fn unauthorized(msg: impl Into<String>) -> Self {
+        Self::Unauthorized(msg.into())
+    }
+
     /// Construye un error interno (`500`) separando el mensaje seguro del detalle de log.
     pub fn internal(user_msg: impl Into<String>, detail: impl Into<String>) -> Self {
         Self::Internal {
@@ -40,7 +46,9 @@ impl AppError {
 impl fmt::Display for AppError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::BadRequest(msg) | Self::NotFound(msg) => f.write_str(msg),
+            Self::BadRequest(msg) | Self::NotFound(msg) | Self::Unauthorized(msg) => {
+                f.write_str(msg)
+            }
             Self::Internal { user_message, .. } => f.write_str(user_message),
         }
     }
@@ -53,6 +61,7 @@ impl IntoResponse for AppError {
         let (status, error) = match self {
             Self::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg),
             Self::NotFound(msg) => (StatusCode::NOT_FOUND, msg),
+            Self::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, msg),
             Self::Internal {
                 user_message,
                 internal_detail,

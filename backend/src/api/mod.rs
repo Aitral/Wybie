@@ -1,3 +1,4 @@
+pub mod auth;
 pub mod garments;
 pub mod garments_from_url;
 pub mod jobs;
@@ -14,6 +15,7 @@ use tower_http::services::ServeDir;
 
 use crate::config::AppConfig;
 use crate::jobs::manager::JobManager;
+use crate::storage::auth_store::AuthStore;
 use crate::storage::cache::DiskCache;
 use crate::storage::json_store::JsonStore;
 
@@ -24,6 +26,10 @@ const WILDCARD_ORIGIN: &str = "*";
 const HEALTH_STATUS_OK: &str = "ok";
 
 const ROUTE_HEALTH: &str = "/api/health";
+const ROUTE_AUTH_REGISTER: &str = "/api/auth/register";
+const ROUTE_AUTH_LOGIN: &str = "/api/auth/login";
+const ROUTE_AUTH_ME: &str = "/api/auth/me";
+const ROUTE_AUTH_LOGOUT: &str = "/api/auth/logout";
 const ROUTE_GARMENTS: &str = "/api/garments";
 const ROUTE_GARMENTS_UPLOAD: &str = "/api/garments/upload";
 const ROUTE_GARMENTS_FROM_URL: &str = "/api/garments/from-url";
@@ -41,6 +47,7 @@ const ROUTE_MOCK_ASSETS: &str = "/assets/mock";
 pub struct AppState {
     pub config: AppConfig,
     pub store: JsonStore,
+    pub auth: AuthStore,
     #[allow(dead_code)]
     pub cache: DiskCache,
     pub jobs: JobManager,
@@ -63,6 +70,10 @@ pub fn build_router(state: AppState) -> Router {
 
     Router::new()
         .route(ROUTE_HEALTH, get(health))
+        .route(ROUTE_AUTH_REGISTER, post(auth::register))
+        .route(ROUTE_AUTH_LOGIN, post(auth::login))
+        .route(ROUTE_AUTH_ME, get(auth::me))
+        .route(ROUTE_AUTH_LOGOUT, post(auth::logout))
         .route(ROUTE_GARMENTS, get(garments::list_garments))
         .route(ROUTE_GARMENTS_UPLOAD, post(garments::upload_garment))
         .route(
@@ -101,7 +112,11 @@ fn build_cors_layer(frontend_origin: &str) -> CorsLayer {
             Method::DELETE,
             Method::OPTIONS,
         ])
-        .allow_headers([header::CONTENT_TYPE, header::ACCEPT]);
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::ACCEPT,
+            header::AUTHORIZATION,
+        ]);
 
     match parse_allowed_origins(frontend_origin) {
         Some(origins) => base.allow_origin(AllowOrigin::list(origins)),

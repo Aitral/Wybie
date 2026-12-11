@@ -218,6 +218,7 @@ mod tests {
     };
     use crate::jobs::manager::JobManager;
     use crate::models::job::{JobState, JobStatus};
+    use crate::storage::auth_store::AuthStore;
     use crate::storage::cache::DiskCache;
     use crate::storage::json_store::JsonStore;
 
@@ -250,6 +251,7 @@ mod tests {
 
         let state = AppState {
             store: JsonStore::new(&config.data_dir),
+            auth: AuthStore::new(&config.data_dir),
             cache: DiskCache::new(&config.data_dir),
             jobs: JobManager::new(),
             config,

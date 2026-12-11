@@ -1,14 +1,16 @@
 use axum::extract::{Multipart, Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::api::auth::resolve_request_store;
 use crate::api::AppState;
 use crate::error::AppError;
 use crate::models::garment::{Garment, GarmentCategory, Season, UpdateGarmentRequest};
 use crate::models::job::JobAcceptedResponse;
 use crate::storage::files::{save_clean_png, save_raw_image, ImageFormat};
+use crate::storage::json_store::JsonStore;
 
 const FILE_FIELD_NAME: &str = "file";
 const MISSING_FILE_ERROR: &str = "Debes adjuntar una imagen en el campo 'file'.";
@@ -29,35 +31,43 @@ const DEFAULT_MOCK_GARMENT_NAME: &str = "Prenda casual neutra";
 /// Lista todas las prendas guardadas en el clóset.
 pub async fn list_garments(
     State(state): State<AppState>,
+    headers: HeaderMap,
 ) -> Result<Json<Vec<Garment>>, AppError> {
-    let garments = state.store.list_garments().await?;
+    let store = resolve_request_store(&state, &headers).await?;
+    let garments = store.list_garments().await?;
     Ok(Json(garments))
 }
 
 /// Actualiza el nombre visible de una prenda existente.
 pub async fn update_garment_name(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(id): Path<String>,
     Json(payload): Json<UpdateGarmentRequest>,
 ) -> Result<Json<Garment>, AppError> {
-    let updated = state.store.update_garment_name(&id, &payload.name).await?;
+    let store = resolve_request_store(&state, &headers).await?;
+    let updated = store.update_garment_name(&id, &payload.name).await?;
     Ok(Json(updated))
 }
 
 /// Elimina una prenda del clóset por su identificador.
 pub async fn delete_garment(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<StatusCode, AppError> {
-    state.store.delete_garment(&id).await?;
+    let store = resolve_request_store(&state, &headers).await?;
+    store.delete_garment(&id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Valida y guarda la imagen subida, luego encola su procesamiento asíncrono.
 pub async fn upload_garment(
     State(state): State<AppState>,
+    headers: HeaderMap,
     multipart: Multipart,
 ) -> Result<(StatusCode, Json<JobAcceptedResponse>), AppError> {
+    let store = resolve_request_store(&state, &headers).await?;
     let bytes = extract_upload_bytes(multipart).await?;
     let garment_id = Uuid::new_v4().to_string();
     let (_raw_path, raw_url, format) = save_raw_image(
@@ -73,7 +83,16 @@ pub async fn upload_garment(
 
     // TODO(T1.2): conectar agents::curator::run_curator cuando se integre feat/ai-agents
     tokio::spawn(async move {
-        run_mock_curator_job(state, job_id_for_task, garment_id, raw_url, format, bytes).await;
+        run_mock_curator_job(
+            state,
+            store,
+            job_id_for_task,
+            garment_id,
+            raw_url,
+            format,
+            bytes,
+        )
+        .await;
     });
 
     Ok((StatusCode::ACCEPTED, Json(JobAcceptedResponse { job_id })))
@@ -100,6 +119,7 @@ async fn extract_upload_bytes(mut multipart: Multipart) -> Result<Vec<u8>, AppEr
 
 async fn run_mock_curator_job(
     state: AppState,
+    store: JsonStore,
     job_id: String,
     garment_id: String,
     raw_url: String,
@@ -112,28 +132,32 @@ async fn run_mock_curator_job(
         .await;
 
     let result =
-        process_mock_garment(&state, &job_id, garment_id, raw_url, format, &bytes).await;
+        process_mock_garment(&state, &store, &job_id, garment_id, raw_url, format, &bytes).await;
     match result {
         Ok(value) => state.jobs.complete(&job_id, STEP_COMPLETED, value).await,
         Err(err) => {
-            if let AppError::Internal {
-                ref internal_detail,
-                ..
-            } = err
-            {
-                tracing::error!(
-                    job_id = %job_id,
-                    detail = %internal_detail,
-                    "Error interno procesando prenda en job"
-                );
-            }
+            log_internal_error(&job_id, &err);
             state.jobs.fail(&job_id, err.to_string()).await;
         }
     }
 }
 
+fn log_internal_error(job_id: &str, err: &AppError) {
+    if let AppError::Internal {
+        internal_detail, ..
+    } = err
+    {
+        tracing::error!(
+            job_id = %job_id,
+            detail = %internal_detail,
+            "Error interno procesando prenda en job"
+        );
+    }
+}
+
 async fn process_mock_garment(
     state: &AppState,
+    store: &JsonStore,
     job_id: &str,
     garment_id: String,
     raw_url: String,
@@ -148,7 +172,7 @@ async fn process_mock_garment(
         .await;
 
     let garment = build_mock_garment(garment_id, image_url, raw_url);
-    let saved = state.store.add_garment(garment).await?;
+    let saved = store.add_garment(garment).await?;
     serde_json::to_value(&saved).map_err(|err| AppError::internal(SERIALIZATION_ERROR, err.to_string()))
 }
 
@@ -198,6 +222,7 @@ mod tests {
     use crate::jobs::manager::JobManager;
     use crate::models::garment::Garment;
     use crate::models::job::{JobAcceptedResponse, JobState};
+    use crate::storage::auth_store::AuthStore;
     use crate::storage::cache::DiskCache;
     use crate::storage::json_store::JsonStore;
 
@@ -230,6 +255,7 @@ mod tests {
 
         let state = AppState {
             store: JsonStore::new(&config.data_dir),
+            auth: AuthStore::new(&config.data_dir),
             cache: DiskCache::new(&config.data_dir),
             jobs: JobManager::new(),
             config,

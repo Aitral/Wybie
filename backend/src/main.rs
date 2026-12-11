@@ -15,6 +15,7 @@ use tracing_subscriber::EnvFilter;
 use crate::api::{build_router, AppState};
 use crate::config::AppConfig;
 use crate::jobs::manager::JobManager;
+use crate::storage::auth_store::AuthStore;
 use crate::storage::cache::DiskCache;
 use crate::storage::json_store::JsonStore;
 
@@ -28,6 +29,7 @@ async fn main() {
     let address = format!("{}:{}", config.host, config.port);
     let state = AppState {
         store: JsonStore::new(&config.data_dir),
+        auth: AuthStore::new(&config.data_dir),
         cache: DiskCache::new(&config.data_dir),
         jobs: JobManager::new(),
         config,

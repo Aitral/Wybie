@@ -1,17 +1,18 @@
 use std::time::Duration;
 
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::api::auth::resolve_request_store;
 use crate::api::AppState;
 use crate::error::AppError;
 use crate::models::garment::{CreateGarmentFromUrlRequest, Garment, GarmentCategory, Season};
 use crate::models::job::JobAcceptedResponse;
 use crate::storage::files::{save_raw_image, validate_image};
-use crate::storage::json_store::MAX_GARMENT_NAME_LEN;
+use crate::storage::json_store::{JsonStore, MAX_GARMENT_NAME_LEN};
 use crate::storage::validate_http_url;
 
 const DEFAULT_IMPORTED_GARMENT_NAME: &str = "Prenda importada de tienda";
@@ -34,8 +35,10 @@ const ERR_SERIALIZE_GARMENT: &str = "No se pudo preparar la prenda importada.";
 /// Valida el enlace externo y encola la importación asíncrona de la prenda.
 pub async fn create_garment_from_url(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(payload): Json<CreateGarmentFromUrlRequest>,
 ) -> Result<(StatusCode, Json<JobAcceptedResponse>), AppError> {
+    let store = resolve_request_store(&state, &headers).await?;
     let validated_url = validate_http_url(&payload.image_url)?;
     let garment_name = resolve_garment_name(payload.title_hint.as_deref())?;
 
@@ -44,7 +47,7 @@ pub async fn create_garment_from_url(
 
     // TODO(T1.2): conectar agents::curator::run_curator
     tokio::spawn(async move {
-        run_import_job(state, job_id_for_task, validated_url, garment_name).await;
+        run_import_job(state, store, job_id_for_task, validated_url, garment_name).await;
     });
 
     Ok((StatusCode::ACCEPTED, Json(JobAcceptedResponse { job_id })))
@@ -71,11 +74,12 @@ fn resolve_garment_name(title_hint: Option<&str>) -> Result<String, AppError> {
 
 async fn run_import_job(
     state: AppState,
+    store: JsonStore,
     job_id: String,
     validated_url: String,
     garment_name: String,
 ) {
-    match process_import(&state, &job_id, validated_url, garment_name).await {
+    match process_import(&state, &store, &job_id, validated_url, garment_name).await {
         Ok(value) => state.jobs.complete(&job_id, STEP_COMPLETED, value).await,
         Err(err) => {
             log_internal_error(&job_id, &err);
@@ -86,6 +90,7 @@ async fn run_import_job(
 
 async fn process_import(
     state: &AppState,
+    store: &JsonStore,
     job_id: &str,
     validated_url: String,
     garment_name: String,
@@ -104,7 +109,7 @@ async fn process_import(
         .await;
 
     let garment = build_imported_garment(garment_id, image_url, validated_url, garment_name);
-    let saved = state.store.add_garment(garment).await?;
+    let saved = store.add_garment(garment).await?;
     serde_json::to_value(&saved)
         .map_err(|err| AppError::internal(ERR_SERIALIZE_GARMENT, err.to_string()))
 }
@@ -216,6 +221,7 @@ mod tests {
     };
     use crate::jobs::manager::JobManager;
     use crate::models::job::{JobState, JobStatus};
+    use crate::storage::auth_store::AuthStore;
     use crate::storage::cache::DiskCache;
     use crate::storage::json_store::JsonStore;
 
@@ -245,6 +251,7 @@ mod tests {
 
         let state = AppState {
             store: JsonStore::new(&config.data_dir),
+            auth: AuthStore::new(&config.data_dir),
             cache: DiskCache::new(&config.data_dir),
             jobs: JobManager::new(),
             config,

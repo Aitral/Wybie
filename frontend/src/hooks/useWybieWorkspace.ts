@@ -1,48 +1,32 @@
 import { useEffect, useState } from "react";
 import { TOAST_DURATION_MS } from "../constants.ts";
 import {
-  checkHealth, deleteGarmentApi, fetchGarments, fetchOutfits,
-  generateOutfitsApi, importGarmentFromUrl, renameGarment,
-  searchGarmentsByImage, searchGarmentsTextOrLink,
-  uploadGarmentFile, uploadOutfitReference,
+  deleteGarmentApi, fetchGarments, fetchMeApi, fetchOutfits, generateOutfitsApi,
+  getAuthToken, importGarmentFromUrl, loginApi, logoutApi, registerApi, renameGarment,
+  searchGarmentsByImage, searchGarmentsTextOrLink, setAuthToken, uploadGarmentFile, uploadOutfitReference,
 } from "../services/client.ts";
-import {
-  buildDemoOutfits, buildDemoSearchResults, DEMO_INITIAL_GARMENTS,
-} from "../services/demoData.ts";
 import { pollJob } from "../services/jobs.ts";
 import type { FoundItem, Garment, OutfitProposal, OutfitRequest } from "../types/api.ts";
+import type { AuthResponse, AuthUser, LoginRequest, RegisterRequest } from "../types/auth.ts";
 
+export type ActiveView = "landing" | "auth" | "closet" | "upload" | "scout" | "outfits";
+
+const PROTECTED_VIEWS: readonly ActiveView[] = ["closet", "upload", "scout", "outfits"];
+const ERR_AUTH = "No se pudo completar la autenticación.";
 const ERR_BOOTSTRAP = "No se pudo cargar tu clóset desde el servidor.";
 const ERR_DELETE = "No se pudo eliminar la prenda del clóset.";
 const ERR_SAVE_SCOUT = "No se pudo guardar la prenda en tu clóset.";
 
-const INITIAL_OUTFIT_REQUEST: OutfitRequest = {
-  anchor_garment_ids: ["g_01"], occasion: "Oficina creativa", season: "otono", style: "Editorial",
-};
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => window.setTimeout(resolve, ms));
-}
-
-function buildScoutFallbackGarment(item: FoundItem): Garment {
-  return {
-    id: `g_scout_${Date.now()}`,
-    name: item.title,
-    image_url: item.image_url,
-    original_url: item.image_url,
-    category: item.category_hint ?? "top",
-    colors: ["negro"],
-    style_tags: [item.store.toLowerCase(), "tienda"],
-    seasons: ["primavera", "otono"],
-  };
-}
-
 export function useWybieWorkspace() {
-  const [backendOnline, setBackendOnline] = useState<boolean>(false);
-  const [garments, setGarments] = useState<Garment[]>(DEMO_INITIAL_GARMENTS);
-  const [outfits, setOutfits] = useState<OutfitProposal[]>(() =>
-    buildDemoOutfits(DEMO_INITIAL_GARMENTS, INITIAL_OUTFIT_REQUEST),
-  );
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [authReady, setAuthReady] = useState<boolean>(false);
+  const [authPending, setAuthPending] = useState<boolean>(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [activeView, setActiveView] = useState<ActiveView>("landing");
+  const [pendingView, setPendingView] = useState<ActiveView | null>(null);
+  const [garments, setGarments] = useState<Garment[]>([]);
+  const [outfits, setOutfits] = useState<OutfitProposal[]>([]);
+  const [searchResults, setSearchResults] = useState<FoundItem[]>([]);
   const [toast, setToast] = useState<string | null>(null);
 
   function notify(message: string) {
@@ -50,34 +34,104 @@ export function useWybieWorkspace() {
     window.setTimeout(() => setToast(null), TOAST_DURATION_MS);
   }
 
+  function openView(view: ActiveView) {
+    setActiveView(view);
+    window.scrollTo({ top: 0, behavior: "auto" });
+  }
+
+  function resetSessionState(nextView?: ActiveView) {
+    setAuthToken(null);
+    setUser(null);
+    setGarments([]);
+    setOutfits([]);
+    setSearchResults([]);
+    setPendingView(null);
+    setAuthError(null);
+    if (nextView) openView(nextView);
+  }
+
+  async function refreshClosetAndOutfits() {
+    try {
+      const [remoteGarments, remoteOutfits] = await Promise.all([fetchGarments(), fetchOutfits()]);
+      setGarments(remoteGarments);
+      setOutfits(remoteOutfits);
+    } catch (loadErr) {
+      notify(loadErr instanceof Error ? loadErr.message : ERR_BOOTSTRAP);
+    }
+  }
+
   useEffect(() => {
     let active = true;
-    async function bootstrap() {
+    async function restoreSession() {
+      if (!getAuthToken()) {
+        if (active) setAuthReady(true);
+        return;
+      }
       try {
-        const health = await checkHealth();
-        if (!active || !health) return;
-
-        const [remoteGarments, remoteOutfits] = await Promise.all([fetchGarments(), fetchOutfits()]);
+        const currentUser = await fetchMeApi();
         if (!active) return;
-        setBackendOnline(true);
-        setGarments(remoteGarments);
-        setOutfits(remoteOutfits);
+        setUser(currentUser);
+        await refreshClosetAndOutfits();
       } catch (err) {
         if (!active) return;
-        notify(err instanceof Error ? err.message : ERR_BOOTSTRAP);
+        console.warn("Sesión expirada o no válida:", err);
+        resetSessionState();
+      } finally {
+        if (active) setAuthReady(true);
       }
     }
-    void bootstrap();
+    void restoreSession();
     return () => { active = false; };
   }, []);
+
+  function navigateTo(view: ActiveView) {
+    if (PROTECTED_VIEWS.includes(view) && !user) {
+      setPendingView(view);
+      setAuthError(null);
+      openView("auth");
+      return;
+    }
+    if (view !== "auth") setPendingView(null);
+    openView(view);
+  }
+
+  async function completeAuth(action: () => Promise<AuthResponse>, welcomeMsg: string) {
+    setAuthPending(true);
+    setAuthError(null);
+    try {
+      const response = await action();
+      setAuthToken(response.token);
+      setUser(response.user);
+      await refreshClosetAndOutfits();
+      openView(pendingView ?? "closet");
+      setPendingView(null);
+      notify(welcomeMsg);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : ERR_AUTH);
+    } finally {
+      setAuthPending(false);
+    }
+  }
+
+  function clearAuthError() { setAuthError(null); }
+
+  const handleLogin = (payload: LoginRequest) => completeAuth(() => loginApi(payload), "Sesión iniciada en Wybie");
+  const handleRegister = (payload: RegisterRequest) => completeAuth(() => registerApi(payload), "Cuenta creada en Wybie");
+
+  async function handleLogout() {
+    try {
+      await logoutApi();
+    } catch (err) {
+      console.warn("No se pudo cerrar sesión en el servidor:", err);
+    }
+    resetSessionState("landing");
+    notify("Sesión cerrada");
+  }
 
   async function handleUploadFile(
     file: File,
     onProgress: (step: string, progress: number) => void,
   ): Promise<Garment> {
-    if (!backendOnline) {
-      return processLocalUpload(file.name.replace(/\.[^.]+$/, ""), onProgress);
-    }
     const { job_id } = await uploadGarmentFile(file);
     const garment = await pollJob<Garment>(job_id, (state) => onProgress(state.step, state.progress));
     setGarments((prev) => [garment, ...prev]);
@@ -85,41 +139,15 @@ export function useWybieWorkspace() {
     return garment;
   }
 
-  async function processLocalUpload(
-    name: string,
-    onProgress: (step: string, progress: number) => void,
-  ): Promise<Garment> {
-    onProgress("Validando imagen de la prenda...", 25);
-    await sleep(350);
-    onProgress("Quitando fondo automáticamente...", 60);
-    await sleep(400);
-    onProgress("Clasificando categoría y estilo...", 88);
-    await sleep(350);
-
-    const created: Garment = {
-      id: `g_local_${Date.now()}`,
-      name: name || "Trench coat estructurado",
-      image_url: "demo://outerwear",
-      original_url: "demo://outerwear",
-      category: "outerwear",
-      colors: ["azul klein"],
-      style_tags: ["editorial", "nuevo"],
-      seasons: ["otono", "primavera"],
-    };
-    setGarments((prev) => [created, ...prev]);
-    notify(`"${created.name}" agregada a tu clóset`);
-    return created;
-  }
-
   async function handleRename(id: string, nextName: string) {
-    const updated = backendOnline ? await renameGarment(id, { name: nextName }) : null;
-    setGarments((prev) => prev.map((g) => (g.id !== id ? g : updated ?? { ...g, name: nextName })));
+    const updated = await renameGarment(id, { name: nextName });
+    setGarments((prev) => prev.map((g) => (g.id !== id ? g : updated)));
     notify("Nombre de prenda actualizado");
   }
 
   async function handleDelete(id: string) {
     try {
-      if (backendOnline) await deleteGarmentApi(id);
+      await deleteGarmentApi(id);
       setGarments((prev) => prev.filter((g) => g.id !== id));
       notify("Prenda eliminada del clóset");
     } catch (err) {
@@ -127,31 +155,18 @@ export function useWybieWorkspace() {
     }
   }
 
-  async function handleSearchTextOrLink(mode: "text" | "link", query: string): Promise<FoundItem[]> {
-    if (!backendOnline) {
-      await sleep(350);
-      return buildDemoSearchResults(mode, query);
-    }
-    const { job_id } = await searchGarmentsTextOrLink({ mode, query });
-    return pollJob<FoundItem[]>(job_id);
+  async function runSearch(startJob: () => Promise<{ job_id: string }>): Promise<FoundItem[]> {
+    const { job_id } = await startJob();
+    const items = await pollJob<FoundItem[]>(job_id);
+    setSearchResults(items);
+    return items;
   }
 
-  async function handleSearchImage(file: File): Promise<FoundItem[]> {
-    if (!backendOnline) {
-      await sleep(450);
-      return buildDemoSearchResults("image", file.name);
-    }
-    const { job_id } = await searchGarmentsByImage(file);
-    return pollJob<FoundItem[]>(job_id);
-  }
+  const handleSearchTextOrLink = (mode: "text" | "link", query: string) => runSearch(() => searchGarmentsTextOrLink({ mode, query }));
+  const handleSearchImage = (file: File) => runSearch(() => searchGarmentsByImage(file));
 
   async function handleSaveScoutItem(item: FoundItem) {
     try {
-      if (!backendOnline) {
-        setGarments((prev) => [buildScoutFallbackGarment(item), ...prev]);
-        notify(`"${item.title}" guardada en tu clóset`);
-        return;
-      }
       const { job_id } = await importGarmentFromUrl({ image_url: item.image_url, title_hint: item.title });
       const imported = await pollJob<Garment>(job_id);
       setGarments((prev) => [imported, ...prev]);
@@ -161,20 +176,9 @@ export function useWybieWorkspace() {
     }
   }
 
-  async function handleUploadReference(file: File): Promise<string> {
-    if (!backendOnline) return `demo://ref/${file.name}`;
-    const { image_url } = await uploadOutfitReference(file);
-    return image_url;
-  }
+  const handleUploadReference = async (file: File): Promise<string> => (await uploadOutfitReference(file)).image_url;
 
   async function handleGenerateOutfits(request: OutfitRequest): Promise<OutfitProposal[]> {
-    if (!backendOnline) {
-      await sleep(450);
-      const generated = buildDemoOutfits(garments, request);
-      setOutfits(generated);
-      notify("Lookbook generado con tus prendas");
-      return generated;
-    }
     const { job_id } = await generateOutfitsApi(request);
     const generated = await pollJob<OutfitProposal[]>(job_id);
     setOutfits(generated);
@@ -183,7 +187,9 @@ export function useWybieWorkspace() {
   }
 
   return {
-    backendOnline, garments, outfits, toast,
+    user, authReady, authPending, authError, activeView, pendingView,
+    garments, outfits, searchResults, toast, navigateTo, clearAuthError,
+    handleLogin, handleRegister, handleLogout, refreshClosetAndOutfits,
     handleUploadFile, handleRename, handleDelete,
     handleSearchTextOrLink, handleSearchImage, handleSaveScoutItem,
     handleUploadReference, handleGenerateOutfits,
