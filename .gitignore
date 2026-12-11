@@ -16,3 +16,6 @@ frontend/dist/
 .DS_Store
 Thumbs.db
 *.log
+
+.qwen_live.log
+.opencode_runtime/

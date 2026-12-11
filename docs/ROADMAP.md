@@ -6,7 +6,7 @@
 > 3. Antes de avanzar a la siguiente tarea/fase, el Orquestador ejecuta el **Comando de verificación** y comprueba que pase con código de salida `0`.
 > 4. Ningún sub-agente puede modificar archivos listados en **Archivos prohibidos** ni exceder las reglas de [`AGENTS.md`](../AGENTS.md) (`<200` líneas/archivo, `<30` líneas/función, cero `any`, cero secretos).
 > 5. Todos los contratos deben coincidir 1:1 con [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md).
-
+> 6. Cada colaborador puede ejecutar los roles (Sub-agente 1, 2 y 3) mediante sus sub-agentes en la nube, directamente desde su sesión principal o mediante ejecutores locales opcionales (como OpenCode/Ollama) según lo disponible en su máquina.
 ---
 
 ## Fase 0 — Esqueleto y Contratos Congelados (Secuencial — Orquestador)
