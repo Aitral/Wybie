@@ -1,32 +1,22 @@
 use axum::extract::{Multipart, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use serde_json::Value;
 use uuid::Uuid;
 
+use crate::agents::curator::run_curator_upload;
 use crate::api::auth::resolve_request_store;
 use crate::api::AppState;
 use crate::error::AppError;
-use crate::models::garment::{Garment, GarmentCategory, Season, UpdateGarmentRequest};
+use crate::models::garment::{Garment, UpdateGarmentRequest};
 use crate::models::job::JobAcceptedResponse;
-use crate::storage::files::{save_clean_png, save_raw_image, ImageFormat};
-use crate::storage::json_store::JsonStore;
+use crate::storage::files::save_raw_image;
 
 const FILE_FIELD_NAME: &str = "file";
 const MISSING_FILE_ERROR: &str = "Debes adjuntar una imagen en el campo 'file'.";
 const MULTIPART_READ_ERROR: &str =
     "No se pudo leer la imagen enviada. Verifica el formato y tamaño.";
 const FILE_BYTES_READ_ERROR: &str = "No se pudo leer el contenido de la imagen subida.";
-const SERIALIZATION_ERROR: &str = "No se pudo preparar el resultado de la prenda.";
-
 const STEP_PREPARING_IMAGE: &str = "Preparando imagen de la prenda...";
-const STEP_REMOVING_BG: &str = "Quitando fondo de la prenda...";
-const STEP_CLASSIFYING: &str = "Clasificando categoría y estilo...";
-const STEP_COMPLETED: &str = "Prenda lista en el clóset.";
-
-const PROGRESS_REMOVING_BG: u8 = 35;
-const PROGRESS_CLASSIFYING: u8 = 75;
-const DEFAULT_MOCK_GARMENT_NAME: &str = "Prenda casual neutra";
 
 /// Lista todas las prendas guardadas en el clóset.
 pub async fn list_garments(
@@ -81,9 +71,8 @@ pub async fn upload_garment(
     let job_id = state.jobs.create_job(STEP_PREPARING_IMAGE).await;
     let job_id_for_task = job_id.clone();
 
-    // TODO(T1.2): conectar agents::curator::run_curator cuando se integre feat/ai-agents
     tokio::spawn(async move {
-        run_mock_curator_job(
+        run_curator_upload(
             state,
             store,
             job_id_for_task,
@@ -117,94 +106,6 @@ async fn extract_upload_bytes(mut multipart: Multipart) -> Result<Vec<u8>, AppEr
     Err(AppError::bad_request(MISSING_FILE_ERROR))
 }
 
-async fn run_mock_curator_job(
-    state: AppState,
-    store: JsonStore,
-    job_id: String,
-    garment_id: String,
-    raw_url: String,
-    format: ImageFormat,
-    bytes: Vec<u8>,
-) {
-    state
-        .jobs
-        .set_processing(&job_id, STEP_REMOVING_BG, PROGRESS_REMOVING_BG)
-        .await;
-
-    let result =
-        process_mock_garment(&state, &store, &job_id, garment_id, raw_url, format, &bytes).await;
-    match result {
-        Ok(value) => state.jobs.complete(&job_id, STEP_COMPLETED, value).await,
-        Err(err) => {
-            log_internal_error(&job_id, &err);
-            state.jobs.fail(&job_id, err.to_string()).await;
-        }
-    }
-}
-
-fn log_internal_error(job_id: &str, err: &AppError) {
-    if let AppError::Internal {
-        internal_detail, ..
-    } = err
-    {
-        tracing::error!(
-            job_id = %job_id,
-            detail = %internal_detail,
-            "Error interno procesando prenda en job"
-        );
-    }
-}
-
-async fn process_mock_garment(
-    state: &AppState,
-    store: &JsonStore,
-    job_id: &str,
-    garment_id: String,
-    raw_url: String,
-    format: ImageFormat,
-    bytes: &[u8],
-) -> Result<Value, AppError> {
-    let image_url = resolve_clean_image_url(state, &garment_id, &raw_url, format, bytes).await?;
-
-    state
-        .jobs
-        .set_processing(job_id, STEP_CLASSIFYING, PROGRESS_CLASSIFYING)
-        .await;
-
-    let garment = build_mock_garment(garment_id, image_url, raw_url);
-    let saved = store.add_garment(garment).await?;
-    serde_json::to_value(&saved).map_err(|err| AppError::internal(SERIALIZATION_ERROR, err.to_string()))
-}
-
-async fn resolve_clean_image_url(
-    state: &AppState,
-    garment_id: &str,
-    raw_url: &str,
-    format: ImageFormat,
-    bytes: &[u8],
-) -> Result<String, AppError> {
-    if format != ImageFormat::Png {
-        return Ok(raw_url.to_string());
-    }
-
-    let (_clean_path, clean_url) =
-        save_clean_png(&state.config.data_dir, garment_id, bytes).await?;
-    Ok(clean_url)
-}
-
-fn build_mock_garment(id: String, image_url: String, original_url: String) -> Garment {
-    Garment {
-        id,
-        name: DEFAULT_MOCK_GARMENT_NAME.to_string(),
-        image_url,
-        original_url,
-        category: GarmentCategory::Top,
-        colors: vec!["neutro".to_string()],
-        style_tags: vec!["casual".to_string(), "minimalista".to_string()],
-        seasons: vec![Season::Primavera, Season::Otono],
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -214,6 +115,7 @@ mod tests {
     use tokio::task::JoinHandle;
     use uuid::Uuid;
 
+    use crate::agents::AgentToolkit;
     use crate::api::{build_router, AppState};
     use crate::config::{
         AppConfig, DEFAULT_FRONTEND_ORIGIN, DEFAULT_GEMINI_MODEL, DEFAULT_HTTP_TIMEOUT_SECS,
@@ -253,11 +155,13 @@ mod tests {
             serper_api_key: None,
         };
 
+        let agents = AgentToolkit::from_config(&config);
         let state = AppState {
             store: JsonStore::new(&config.data_dir),
             auth: AuthStore::new(&config.data_dir),
             cache: DiskCache::new(&config.data_dir),
             jobs: JobManager::new(),
+            agents,
             config,
         };
 

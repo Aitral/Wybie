@@ -1,19 +1,27 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
+use axum::extract::{Multipart, Path, State as AxumState};
+use axum::http::HeaderMap;
+use axum::response::Html;
+use axum::routing::{get, post};
+use axum::{Json, Router};
 use reqwest::{header, multipart, Client, Method, StatusCode};
 use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+use crate::agents::AgentToolkit;
 use crate::api::outfits::ReferenceImageResponse;
 use crate::api::{build_router, AppState};
 use crate::config::{
     AppConfig, DEFAULT_GEMINI_MODEL, DEFAULT_HTTP_TIMEOUT_SECS, DEFAULT_MAX_UPLOAD_BYTES,
 };
 use crate::jobs::manager::JobManager;
-use crate::models::garment::{Garment, Season};
+use crate::models::garment::{Garment, GarmentCategory, Season};
 use crate::models::job::{ApiErrorResponse, JobAcceptedResponse, JobState, JobStatus};
 use crate::models::outfit::{OutfitProposal, OutfitRequest};
 use crate::models::search::{FoundItem, SearchMode, SearchRequest};
@@ -21,6 +29,9 @@ use crate::storage::auth_store::{AuthResponse, AuthStore, AuthUser};
 use crate::storage::cache::DiskCache;
 use crate::storage::json_store::JsonStore;
 use crate::storage::seed::seed_closet_if_empty;
+use crate::tools::gemini::GeminiClient;
+use crate::tools::remove_bg::RemoveBgClient;
+use crate::tools::serper::SerperClient;
 
 const LAN_ALLOWED_ORIGINS: &str = "http://localhost:5173, http://192.168.1.50:5173";
 const POLL_ATTEMPTS: usize = 40;
@@ -58,11 +69,13 @@ async fn spawn_full_server() -> (String, PathBuf, JoinHandle<()>) {
         .await
         .expect("debe sembrar clóset inicial");
 
+    let agents = AgentToolkit::from_config(&config);
     let state = AppState {
         store,
         auth: AuthStore::new(&config.data_dir),
         cache: DiskCache::new(&config.data_dir),
         jobs: JobManager::new(),
+        agents,
         config,
     };
 
@@ -553,4 +566,386 @@ async fn e2e_multi_user_auth_and_isolated_closets() {
     assert_eq!(ana_garments_after[0].name, "Blusa seda Ana");
 
     cleanup(data_dir, handle).await;
+}
+
+#[derive(Clone, Default)]
+struct ExternalMockState {
+    removebg_calls: Arc<AtomicUsize>,
+    gemini_tag_calls: Arc<AtomicUsize>,
+    gemini_query_calls: Arc<AtomicUsize>,
+    gemini_stylist_calls: Arc<AtomicUsize>,
+    serper_shopping_calls: Arc<AtomicUsize>,
+    product_html_calls: Arc<AtomicUsize>,
+    stylist_saw_ref_image: Arc<AtomicBool>,
+}
+
+async fn spawn_mock_external_apis() -> (String, ExternalMockState, JoinHandle<()>) {
+    let state = ExternalMockState::default();
+    let app = Router::new()
+        .route("/removebg", post(mock_removebg_handler))
+        .route("/models/{model_action}", post(mock_gemini_handler))
+        .route("/serper/shopping", post(mock_serper_shopping_handler))
+        .route("/serper/search", post(mock_serper_search_handler))
+        .route("/product/gabardina", get(mock_product_html_handler))
+        .with_state(state.clone());
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("debe enlazar mock externo");
+    let addr = listener.local_addr().expect("debe leer puerto mock externo");
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), state, handle)
+}
+
+async fn mock_removebg_handler(
+    AxumState(state): AxumState<ExternalMockState>,
+    headers: HeaderMap,
+    mut multipart: Multipart,
+) -> (StatusCode, Vec<u8>) {
+    assert_eq!(
+        headers.get("X-Api-Key").and_then(|v| v.to_str().ok()),
+        Some("test-removebg-key")
+    );
+    while let Ok(Some(field)) = multipart.next_field().await {
+        let _ = field.bytes().await;
+    }
+    state.removebg_calls.fetch_add(1, Ordering::SeqCst);
+    (
+        StatusCode::OK,
+        vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02, 0x03],
+    )
+}
+
+async fn mock_gemini_handler(
+    AxumState(state): AxumState<ExternalMockState>,
+    Path(model_action): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    assert_eq!(model_action, "gemini-2.5-flash:generateContent");
+    assert_eq!(
+        headers.get("x-goog-api-key").and_then(|v| v.to_str().ok()),
+        Some("test-gemini-key")
+    );
+    let prompt = body
+        .pointer("/contents/0/parts/0/text")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+
+    let inner = if prompt.contains("curador editorial") {
+        assert_eq!(
+            body.pointer("/contents/0/parts/1/inlineData/mimeType"),
+            Some(&json!("image/png"))
+        );
+        state.gemini_tag_calls.fetch_add(1, Ordering::SeqCst);
+        json!({
+            "name": "Gabardina técnica arena",
+            "category": "outerwear",
+            "colors": ["arena"],
+            "style_tags": ["minimalista", "urbano"],
+            "seasons": ["otono", "primavera"]
+        })
+    } else if prompt.contains("comprador experto") {
+        state.gemini_query_calls.fetch_add(1, Ordering::SeqCst);
+        json!({ "query": "gabardina tecnica arena" })
+    } else {
+        state.gemini_stylist_calls.fetch_add(1, Ordering::SeqCst);
+        let saw_ref = body.pointer("/contents/0/parts/1/inlineData/mimeType")
+            == Some(&json!("image/png"))
+            && body
+                .pointer("/contents/0/parts/1/inlineData/data")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty());
+        state.stylist_saw_ref_image.store(saw_ref, Ordering::SeqCst);
+        let ids = extract_inventory_ids(prompt);
+        assert!(ids.len() >= 2);
+        json!({
+            "outfits": [{
+                "title": "Look técnico minimalista",
+                "garment_ids": [ids[0], "id-alucinado-999", ids[1]],
+                "editorial_note": "Capas ligeras para entretiempo.",
+                "palette": ["#EAE4DC", "#1C1B1A", "#8B7355"],
+                "missing_piece_query": "botines piel negros"
+            }]
+        })
+    };
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "candidates": [{ "content": { "parts": [{ "text": inner.to_string() }] } }]
+        })),
+    )
+}
+
+fn extract_inventory_ids(prompt: &str) -> Vec<String> {
+    let Some((_, rest)) = prompt.split_once("Inventario (JSON): ") else {
+        return Vec::new();
+    };
+    let json_line = rest.lines().next().unwrap_or("[]");
+    let items: Vec<Value> = serde_json::from_str(json_line).unwrap_or_default();
+    items
+        .iter()
+        .filter_map(|item| item.get("id").and_then(Value::as_str).map(String::from))
+        .collect()
+}
+
+async fn mock_serper_shopping_handler(
+    AxumState(state): AxumState<ExternalMockState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    assert_eq!(
+        headers.get("X-API-KEY").and_then(|v| v.to_str().ok()),
+        Some("test-serper-key")
+    );
+    assert_eq!(body["q"].as_str(), Some("gabardina tecnica arena"));
+    state.serper_shopping_calls.fetch_add(1, Ordering::SeqCst);
+    Json(json!({
+        "shopping": [{
+            "title": "Gabardina técnica arena",
+            "source": "Atelier Local",
+            "price": "$2,190 MXN",
+            "imageUrl": "https://cdn.tienda.example/gabardina.jpg",
+            "link": "https://tienda.example/gabardina"
+        }]
+    }))
+}
+
+async fn mock_serper_search_handler() -> Json<Value> {
+    Json(json!({ "organic": [] }))
+}
+
+async fn mock_product_html_handler(
+    AxumState(state): AxumState<ExternalMockState>,
+) -> Html<String> {
+    state.product_html_calls.fetch_add(1, Ordering::SeqCst);
+    Html(
+        r#"<html><head>
+            <meta property="og:title" content="Gabardina Impermeable Arena">
+            <meta property="og:image" content="/assets/gabardina-og.jpg">
+            <meta property="og:site_name" content="Tienda Local">
+            <meta property="product:price:amount" content="2190.00">
+            <meta property="product:price:currency" content="MXN">
+        </head></html>"#
+            .to_string(),
+    )
+}
+
+async fn spawn_real_mode_server(mock_base: &str) -> (String, PathBuf, JoinHandle<()>) {
+    let data_dir = std::env::temp_dir().join(format!("wybie_e2e_real_{}", Uuid::new_v4()));
+    let config = AppConfig {
+        host: "127.0.0.1".to_string(),
+        port: 0,
+        mock_mode: false,
+        data_dir: data_dir.clone(),
+        max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
+        http_timeout_secs: DEFAULT_HTTP_TIMEOUT_SECS,
+        frontend_origin: LAN_ALLOWED_ORIGINS.to_string(),
+        gemini_api_key: None,
+        gemini_model: DEFAULT_GEMINI_MODEL.to_string(),
+        remove_bg_api_key: None,
+        serper_api_key: None,
+    };
+
+    let remove_bg = RemoveBgClient::with_endpoint(
+        "test-removebg-key".to_string(),
+        format!("{mock_base}/removebg"),
+        5,
+    )
+    .unwrap();
+    let gemini = Arc::new(
+        GeminiClient::with_base_url(
+            "test-gemini-key".to_string(),
+            DEFAULT_GEMINI_MODEL.to_string(),
+            format!("{mock_base}/models"),
+            5,
+        )
+        .unwrap(),
+    );
+    let serper = SerperClient::with_endpoints(
+        "test-serper-key".to_string(),
+        format!("{mock_base}/serper/shopping"),
+        format!("{mock_base}/serper/search"),
+        5,
+    )
+    .unwrap();
+    let agents = AgentToolkit::with_tools(
+        Arc::new(remove_bg),
+        gemini.clone(),
+        Arc::new(serper),
+        gemini,
+    );
+
+    let state = AppState {
+        store: JsonStore::new(&config.data_dir),
+        auth: AuthStore::new(&config.data_dir),
+        cache: DiskCache::new(&config.data_dir),
+        jobs: JobManager::new(),
+        agents,
+        config,
+    };
+
+    let app = build_router(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("debe enlazar puerto efímero");
+    let addr = listener.local_addr().expect("debe obtener dirección local");
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), data_dir, handle)
+}
+
+#[tokio::test]
+async fn e2e_real_mode_with_mock_external_apis() {
+    let (mock_base, mock_state, mock_handle) = spawn_mock_external_apis().await;
+    let (base_url, data_dir, server_handle) = spawn_real_mode_server(&mock_base).await;
+    let client = test_client();
+
+    // 1. Health en modo real + clóset vacío inicial
+    let health: Value = client
+        .get(format!("{base_url}/api/health"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(health["status"], "ok");
+    assert_eq!(health["mock_mode"], false);
+
+    // 2. Subida #1 y subida #2 idéntica (verifica hit de caché bg_remove + vision_tag)
+    let mut uploaded_ids = Vec::new();
+    for _ in 0..2 {
+        let form = multipart::Form::new().part(
+            "file",
+            multipart::Part::bytes(sample_png()).file_name("gabardina.png"),
+        );
+        let res = client
+            .post(format!("{base_url}/api/garments/upload"))
+            .multipart(form)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::ACCEPTED);
+        let accepted: JobAcceptedResponse = res.json().await.unwrap();
+        let done = poll_job_completed(&client, &base_url, &accepted.job_id).await;
+        let garment: Garment = serde_json::from_value(done.result.unwrap()).unwrap();
+        assert_eq!(garment.name, "Gabardina técnica arena");
+        assert_eq!(garment.category, GarmentCategory::Outerwear);
+        assert!(garment.image_url.starts_with("/uploads/clean/"));
+        assert!(garment.original_url.starts_with("/uploads/raw/"));
+        let clean_res = client
+            .get(format!("{base_url}{}", garment.image_url))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(clean_res.status(), StatusCode::OK);
+        uploaded_ids.push(garment.id);
+    }
+    assert_ne!(uploaded_ids[0], uploaded_ids[1]);
+    assert_eq!(mock_state.removebg_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(mock_state.gemini_tag_calls.load(Ordering::SeqCst), 1);
+
+    // 3. Búsqueda por imagen (extract_search_query -> search_shopping) + hit de caché
+    let search_png = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x09, 0x09];
+    for _ in 0..2 {
+        let form = multipart::Form::new().part(
+            "file",
+            multipart::Part::bytes(search_png.clone()).file_name("inspo-search.png"),
+        );
+        let res = client
+            .post(format!("{base_url}/api/search"))
+            .multipart(form)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::ACCEPTED);
+        let accepted: JobAcceptedResponse = res.json().await.unwrap();
+        let done = poll_job_completed(&client, &base_url, &accepted.job_id).await;
+        let items: Vec<FoundItem> = serde_json::from_value(done.result.unwrap()).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].store, "Atelier Local");
+    }
+    assert_eq!(mock_state.gemini_query_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(mock_state.serper_shopping_calls.load(Ordering::SeqCst), 1);
+
+    // 4. Búsqueda por link HTML OpenGraph
+    let link_res = client
+        .post(format!("{base_url}/api/search"))
+        .json(&SearchRequest {
+            mode: SearchMode::Link,
+            query: format!("{mock_base}/product/gabardina"),
+        })
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(link_res.status(), StatusCode::ACCEPTED);
+    let link_job: JobAcceptedResponse = link_res.json().await.unwrap();
+    let link_done = poll_job_completed(&client, &base_url, &link_job.job_id).await;
+    let link_items: Vec<FoundItem> = serde_json::from_value(link_done.result.unwrap()).unwrap();
+    assert_eq!(link_items.len(), 1);
+    assert_eq!(link_items[0].title, "Gabardina Impermeable Arena");
+    assert_eq!(link_items[0].store, "Tienda Local");
+    assert_eq!(link_items[0].price.as_deref(), Some("2190.00 MXN"));
+    assert_eq!(
+        link_items[0].image_url,
+        format!("{mock_base}/assets/gabardina-og.jpg")
+    );
+    assert_eq!(mock_state.product_html_calls.load(Ordering::SeqCst), 1);
+
+    // 5. Generación de outfits con imagen de referencia + sanitización de IDs
+    let ref_form = multipart::Form::new().part(
+        "file",
+        multipart::Part::bytes(sample_png()).file_name("ref.png"),
+    );
+    let ref_res = client
+        .post(format!("{base_url}/api/outfits/reference"))
+        .multipart(ref_form)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ref_res.status(), StatusCode::OK);
+    let ref_body: ReferenceImageResponse = ref_res.json().await.unwrap();
+
+    let gen_res = client
+        .post(format!("{base_url}/api/outfits/generate"))
+        .json(&OutfitRequest {
+            anchor_garment_ids: vec![uploaded_ids[0].clone()],
+            occasion: "entretiempo urbano".to_string(),
+            season: Season::Otono,
+            style: "minimalista".to_string(),
+            reference_image_url: Some(ref_body.image_url),
+        })
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(gen_res.status(), StatusCode::ACCEPTED);
+    let gen_job: JobAcceptedResponse = gen_res.json().await.unwrap();
+    let gen_done = poll_job_completed(&client, &base_url, &gen_job.job_id).await;
+    let proposals: Vec<OutfitProposal> = serde_json::from_value(gen_done.result.unwrap()).unwrap();
+    assert_eq!(proposals.len(), 1);
+    assert_eq!(proposals[0].garment_ids, uploaded_ids);
+    assert_eq!(
+        proposals[0].missing_piece_query.as_deref(),
+        Some("botines piel negros")
+    );
+    assert_eq!(mock_state.gemini_stylist_calls.load(Ordering::SeqCst), 1);
+    assert!(mock_state.stylist_saw_ref_image.load(Ordering::SeqCst));
+
+    let saved_outfits: Vec<OutfitProposal> = client
+        .get(format!("{base_url}/api/outfits"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(saved_outfits.len(), 1);
+
+    mock_handle.abort();
+    cleanup(data_dir, server_handle).await;
 }

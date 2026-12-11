@@ -1,36 +1,17 @@
-use std::time::Duration;
-
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use serde_json::Value;
-use uuid::Uuid;
 
+use crate::agents::curator::run_curator_from_url;
 use crate::api::auth::resolve_request_store;
 use crate::api::AppState;
 use crate::error::AppError;
-use crate::models::garment::{CreateGarmentFromUrlRequest, Garment, GarmentCategory, Season};
+use crate::models::garment::CreateGarmentFromUrlRequest;
 use crate::models::job::JobAcceptedResponse;
-use crate::storage::files::{save_raw_image, validate_image};
-use crate::storage::json_store::{JsonStore, MAX_GARMENT_NAME_LEN};
+use crate::storage::json_store::MAX_GARMENT_NAME_LEN;
 use crate::storage::validate_http_url;
 
-const DEFAULT_IMPORTED_GARMENT_NAME: &str = "Prenda importada de tienda";
-
 const STEP_IMPORTING: &str = "Importando prenda desde enlace...";
-const STEP_DOWNLOADING: &str = "Descargando imagen del producto...";
-const STEP_CLASSIFYING: &str = "Clasificando prenda en el clóset...";
-const STEP_COMPLETED: &str = "Prenda importada en el clóset.";
-
-const PROGRESS_DOWNLOADING: u8 = 40;
-const PROGRESS_CLASSIFYING: u8 = 80;
-
-const ERR_HTTP_CLIENT: &str = "No se pudo preparar la descarga de la imagen.";
-const ERR_DOWNLOAD_FAILED: &str = "No se pudo descargar la imagen desde el enlace indicado.";
-const ERR_REMOTE_STATUS: &str = "El servidor de origen rechazó la descarga de la imagen.";
-const ERR_READ_REMOTE_BYTES: &str = "No se pudo leer la imagen descargada.";
-const ERR_IMAGE_TOO_LARGE: &str = "La imagen del enlace excede el tamaño máximo permitido.";
-const ERR_SERIALIZE_GARMENT: &str = "No se pudo preparar la prenda importada.";
 
 /// Valida el enlace externo y encola la importación asíncrona de la prenda.
 pub async fn create_garment_from_url(
@@ -40,164 +21,32 @@ pub async fn create_garment_from_url(
 ) -> Result<(StatusCode, Json<JobAcceptedResponse>), AppError> {
     let store = resolve_request_store(&state, &headers).await?;
     let validated_url = validate_http_url(&payload.image_url)?;
-    let garment_name = resolve_garment_name(payload.title_hint.as_deref())?;
+    let title_hint = validate_title_hint(payload.title_hint.as_deref())?;
 
     let job_id = state.jobs.create_job(STEP_IMPORTING).await;
     let job_id_for_task = job_id.clone();
 
-    // TODO(T1.2): conectar agents::curator::run_curator
     tokio::spawn(async move {
-        run_import_job(state, store, job_id_for_task, validated_url, garment_name).await;
+        run_curator_from_url(state, store, job_id_for_task, validated_url, title_hint).await;
     });
 
     Ok((StatusCode::ACCEPTED, Json(JobAcceptedResponse { job_id })))
 }
 
-fn resolve_garment_name(title_hint: Option<&str>) -> Result<String, AppError> {
+fn validate_title_hint(title_hint: Option<&str>) -> Result<Option<String>, AppError> {
     let Some(raw) = title_hint else {
-        return Ok(DEFAULT_IMPORTED_GARMENT_NAME.to_string());
+        return Ok(None);
     };
-
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Ok(DEFAULT_IMPORTED_GARMENT_NAME.to_string());
+        return Ok(None);
     }
-
     if trimmed.chars().count() > MAX_GARMENT_NAME_LEN {
         return Err(AppError::bad_request(format!(
             "El nombre sugerido no puede exceder {MAX_GARMENT_NAME_LEN} caracteres."
         )));
     }
-
-    Ok(trimmed.to_string())
-}
-
-async fn run_import_job(
-    state: AppState,
-    store: JsonStore,
-    job_id: String,
-    validated_url: String,
-    garment_name: String,
-) {
-    match process_import(&state, &store, &job_id, validated_url, garment_name).await {
-        Ok(value) => state.jobs.complete(&job_id, STEP_COMPLETED, value).await,
-        Err(err) => {
-            log_internal_error(&job_id, &err);
-            state.jobs.fail(&job_id, err.to_string()).await;
-        }
-    }
-}
-
-async fn process_import(
-    state: &AppState,
-    store: &JsonStore,
-    job_id: &str,
-    validated_url: String,
-    garment_name: String,
-) -> Result<Value, AppError> {
-    state
-        .jobs
-        .set_processing(job_id, STEP_DOWNLOADING, PROGRESS_DOWNLOADING)
-        .await;
-
-    let garment_id = Uuid::new_v4().to_string();
-    let image_url = resolve_imported_image_url(state, &garment_id, &validated_url).await?;
-
-    state
-        .jobs
-        .set_processing(job_id, STEP_CLASSIFYING, PROGRESS_CLASSIFYING)
-        .await;
-
-    let garment = build_imported_garment(garment_id, image_url, validated_url, garment_name);
-    let saved = store.add_garment(garment).await?;
-    serde_json::to_value(&saved)
-        .map_err(|err| AppError::internal(ERR_SERIALIZE_GARMENT, err.to_string()))
-}
-
-async fn resolve_imported_image_url(
-    state: &AppState,
-    garment_id: &str,
-    validated_url: &str,
-) -> Result<String, AppError> {
-    if state.config.mock_mode {
-        return Ok(validated_url.to_string());
-    }
-
-    let bytes = download_image_bytes(
-        validated_url,
-        state.config.http_timeout_secs,
-        state.config.max_upload_bytes,
-    )
-    .await?;
-    let (_raw_path, raw_url, _format) = save_raw_image(
-        &state.config.data_dir,
-        garment_id,
-        &bytes,
-        state.config.max_upload_bytes,
-    )
-    .await?;
-    Ok(raw_url)
-}
-
-async fn download_image_bytes(
-    url: &str,
-    timeout_secs: u64,
-    max_bytes: usize,
-) -> Result<Vec<u8>, AppError> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(timeout_secs))
-        .build()
-        .map_err(|err| AppError::internal(ERR_HTTP_CLIENT, err.to_string()))?;
-
-    let response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|err| AppError::internal(ERR_DOWNLOAD_FAILED, err.to_string()))?;
-    if !response.status().is_success() {
-        return Err(AppError::bad_request(ERR_REMOTE_STATUS));
-    }
-    if response.content_length().is_some_and(|len| len > max_bytes as u64) {
-        return Err(AppError::bad_request(ERR_IMAGE_TOO_LARGE));
-    }
-
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|err| AppError::internal(ERR_READ_REMOTE_BYTES, err.to_string()))?;
-    validate_image(&bytes, max_bytes)?;
-    Ok(bytes.to_vec())
-}
-
-fn build_imported_garment(
-    id: String,
-    image_url: String,
-    original_url: String,
-    name: String,
-) -> Garment {
-    Garment {
-        id,
-        name,
-        image_url,
-        original_url,
-        category: GarmentCategory::Top,
-        colors: vec!["neutro".to_string()],
-        style_tags: vec!["importada".to_string(), "casual".to_string()],
-        seasons: vec![Season::Primavera, Season::Otono],
-    }
-}
-
-fn log_internal_error(job_id: &str, err: &AppError) {
-    if let AppError::Internal {
-        internal_detail, ..
-    } = err
-    {
-        tracing::error!(
-            job_id = %job_id,
-            detail = %internal_detail,
-            "Error interno importando prenda desde URL"
-        );
-    }
+    Ok(Some(trimmed.to_string()))
 }
 
 #[cfg(test)]
@@ -213,6 +62,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+    use crate::agents::AgentToolkit;
     use crate::api::garments::list_garments;
     use crate::api::jobs::get_job;
     use crate::config::{
@@ -220,6 +70,7 @@ mod tests {
         DEFAULT_MAX_UPLOAD_BYTES,
     };
     use crate::jobs::manager::JobManager;
+    use crate::models::garment::Garment;
     use crate::models::job::{JobState, JobStatus};
     use crate::storage::auth_store::AuthStore;
     use crate::storage::cache::DiskCache;
@@ -249,11 +100,13 @@ mod tests {
             serper_api_key: None,
         };
 
+        let agents = AgentToolkit::from_config(&config);
         let state = AppState {
             store: JsonStore::new(&config.data_dir),
             auth: AuthStore::new(&config.data_dir),
             cache: DiskCache::new(&config.data_dir),
             jobs: JobManager::new(),
+            agents,
             config,
         };
 

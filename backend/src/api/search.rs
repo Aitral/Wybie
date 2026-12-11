@@ -2,11 +2,11 @@ use axum::extract::{FromRequest, Multipart, Request, State};
 use axum::http::{header, StatusCode};
 use axum::Json;
 
+use crate::agents::scout::{run_scout_image, run_scout_link, run_scout_text};
 use crate::api::AppState;
 use crate::error::AppError;
-use crate::models::garment::GarmentCategory;
 use crate::models::job::JobAcceptedResponse;
-use crate::models::search::{FoundItem, SearchMode, SearchRequest};
+use crate::models::search::{SearchMode, SearchRequest};
 use crate::storage::files::validate_image;
 use crate::storage::validate_http_url;
 
@@ -15,12 +15,6 @@ const FILE_FIELD_NAME: &str = "file";
 
 const STEP_ANALYZING_IMAGE: &str = "Analizando imagen de referencia...";
 const STEP_PREPARING_SEARCH: &str = "Preparando búsqueda de prendas...";
-const STEP_SEARCHING_CATALOGS: &str = "Consultando catálogos de moda...";
-const STEP_FILTERING_RESULTS: &str = "Ordenando coincidencias relevantes...";
-const STEP_SEARCH_COMPLETED: &str = "Búsqueda completada.";
-
-const PROGRESS_SEARCHING: u8 = 40;
-const PROGRESS_FILTERING: u8 = 80;
 
 const ERR_INVALID_JSON_SEARCH: &str =
     "Solicitud de búsqueda inválida. Envía JSON válido o una imagen en multipart.";
@@ -30,7 +24,6 @@ const ERR_EMPTY_QUERY: &str = "Debes ingresar un término o enlace para buscar."
 const ERR_MULTIPART_READ: &str = "No se pudo leer el formulario de imagen enviado.";
 const ERR_FILE_BYTES_READ: &str = "No se pudo leer el contenido de la imagen enviada.";
 const ERR_MISSING_FILE: &str = "Debes adjuntar una imagen en el campo 'file'.";
-const ERR_SERIALIZE_RESULTS: &str = "No se pudo preparar los resultados de búsqueda.";
 
 /// Busca prendas por texto, enlace o imagen de referencia en un trabajo asíncrono.
 pub async fn search_garments(
@@ -66,11 +59,14 @@ async fn handle_image_search(
     })?;
 
     let bytes = extract_file_bytes(multipart).await?;
-    validate_image(&bytes, state.config.max_upload_bytes)?;
+    let format = validate_image(&bytes, state.config.max_upload_bytes)?;
+    let mime_type = format.mime_type().to_string();
 
     let job_id = state.jobs.create_job(STEP_ANALYZING_IMAGE).await;
-    let items = mock_image_results();
-    spawn_mock_search_job(state, job_id.clone(), items);
+    let job_id_for_task = job_id.clone();
+    tokio::spawn(async move {
+        run_scout_image(state, job_id_for_task, bytes, mime_type).await;
+    });
 
     Ok((StatusCode::ACCEPTED, Json(JobAcceptedResponse { job_id })))
 }
@@ -90,25 +86,35 @@ async fn handle_text_or_link_search(
         return Err(AppError::bad_request(ERR_IMAGE_MODE_NEEDS_MULTIPART));
     }
 
-    let trimmed_query = payload.query.trim();
+    let trimmed_query = payload.query.trim().to_string();
     if trimmed_query.is_empty() {
         return Err(AppError::bad_request(ERR_EMPTY_QUERY));
     }
 
-    let items = build_text_or_link_items(&payload.mode, trimmed_query)?;
-    let job_id = state.jobs.create_job(STEP_PREPARING_SEARCH).await;
-    spawn_mock_search_job(state, job_id.clone(), items);
-
-    Ok((StatusCode::ACCEPTED, Json(JobAcceptedResponse { job_id })))
+    spawn_text_or_link_job(state, payload.mode, trimmed_query).await
 }
 
-fn build_text_or_link_items(mode: &SearchMode, query: &str) -> Result<Vec<FoundItem>, AppError> {
-    if *mode == SearchMode::Link {
-        let validated_url = validate_http_url(query)?;
-        return Ok(vec![mock_link_result(&validated_url)]);
+async fn spawn_text_or_link_job(
+    state: AppState,
+    mode: SearchMode,
+    query: String,
+) -> Result<(StatusCode, Json<JobAcceptedResponse>), AppError> {
+    if mode == SearchMode::Link {
+        let validated_url = validate_http_url(&query)?;
+        let job_id = state.jobs.create_job(STEP_PREPARING_SEARCH).await;
+        let job_id_for_task = job_id.clone();
+        tokio::spawn(async move {
+            run_scout_link(state, job_id_for_task, validated_url).await;
+        });
+        return Ok((StatusCode::ACCEPTED, Json(JobAcceptedResponse { job_id })));
     }
 
-    Ok(mock_text_results(query))
+    let job_id = state.jobs.create_job(STEP_PREPARING_SEARCH).await;
+    let job_id_for_task = job_id.clone();
+    tokio::spawn(async move {
+        run_scout_text(state, job_id_for_task, query).await;
+    });
+    Ok((StatusCode::ACCEPTED, Json(JobAcceptedResponse { job_id })))
 }
 
 async fn extract_file_bytes(mut multipart: Multipart) -> Result<Vec<u8>, AppError> {
@@ -130,74 +136,6 @@ async fn extract_file_bytes(mut multipart: Multipart) -> Result<Vec<u8>, AppErro
     Err(AppError::bad_request(ERR_MISSING_FILE))
 }
 
-fn spawn_mock_search_job(state: AppState, job_id: String, items: Vec<FoundItem>) {
-    // TODO(T2.3): conectar agents::scout::run_scout cuando se integre feat/ai-agents
-    tokio::spawn(async move {
-        state
-            .jobs
-            .set_processing(&job_id, STEP_SEARCHING_CATALOGS, PROGRESS_SEARCHING)
-            .await;
-        state
-            .jobs
-            .set_processing(&job_id, STEP_FILTERING_RESULTS, PROGRESS_FILTERING)
-            .await;
-
-        match serde_json::to_value(&items) {
-            Ok(value) => {
-                state
-                    .jobs
-                    .complete(&job_id, STEP_SEARCH_COMPLETED, value)
-                    .await;
-            }
-            Err(err) => {
-                tracing::error!(job_id = %job_id, detail = %err, "Error serializando búsqueda");
-                state.jobs.fail(&job_id, ERR_SERIALIZE_RESULTS).await;
-            }
-        }
-    });
-}
-
-const MOCK_CDN_BASE: &str = "https://cdn.wybie.example/mock";
-const MOCK_STORE_BASE: &str = "https://tienda.wybie.example";
-
-fn found_item(
-    title: impl Into<String>,
-    store: &str,
-    price: &str,
-    slug: &str,
-    product_url: Option<&str>,
-    category: GarmentCategory,
-) -> FoundItem {
-    FoundItem {
-        title: title.into(),
-        store: store.to_string(),
-        price: Some(price.to_string()),
-        image_url: format!("{MOCK_CDN_BASE}/{slug}.jpg"),
-        product_url: product_url.map_or_else(|| format!("{MOCK_STORE_BASE}/{slug}"), str::to_string),
-        category_hint: Some(category),
-    }
-}
-
-fn mock_link_result(validated_url: &str) -> FoundItem {
-    found_item("Chaqueta sastre lino beige", "Atelier Norte", "129,00 EUR", "chaqueta-lino-beige", Some(validated_url), GarmentCategory::Outerwear)
-}
-
-fn mock_text_results(query: &str) -> Vec<FoundItem> {
-    vec![
-        found_item(format!("Camisa fluida estilo {query}"), "Estudio Brisa", "54,90 EUR", "camisa-fluida", None, GarmentCategory::Top),
-        found_item(format!("Pantalón pinzas corte recto ({query})"), "Casa Textil", "79,00 EUR", "pantalon-pinzas", None, GarmentCategory::Bottom),
-        found_item(format!("Sobrecamisa estructurada {query}"), "Mercado Urbano", "89,50 EUR", "sobrecamisa-urbana", None, GarmentCategory::Outerwear),
-    ]
-}
-
-fn mock_image_results() -> Vec<FoundItem> {
-    vec![
-        found_item("Blazer oversize lana fría gris", "Atelier Norte", "145,00 EUR", "blazer-gris", None, GarmentCategory::Outerwear),
-        found_item("Top punto canalé marfil", "Estudio Brisa", "39,90 EUR", "top-marfil", None, GarmentCategory::Top),
-        found_item("Mocasín piel cepillada negro", "Taller Calzado", "115,00 EUR", "mocasin-negro", None, GarmentCategory::Shoes),
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -211,6 +149,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+    use crate::agents::AgentToolkit;
     use crate::api::jobs::get_job;
     use crate::config::{
         AppConfig, DEFAULT_FRONTEND_ORIGIN, DEFAULT_GEMINI_MODEL, DEFAULT_HTTP_TIMEOUT_SECS,
@@ -218,6 +157,7 @@ mod tests {
     };
     use crate::jobs::manager::JobManager;
     use crate::models::job::{JobState, JobStatus};
+    use crate::models::search::FoundItem;
     use crate::storage::auth_store::AuthStore;
     use crate::storage::cache::DiskCache;
     use crate::storage::json_store::JsonStore;
@@ -249,11 +189,13 @@ mod tests {
             serper_api_key: None,
         };
 
+        let agents = AgentToolkit::from_config(&config);
         let state = AppState {
             store: JsonStore::new(&config.data_dir),
             auth: AuthStore::new(&config.data_dir),
             cache: DiskCache::new(&config.data_dir),
             jobs: JobManager::new(),
+            agents,
             config,
         };
 

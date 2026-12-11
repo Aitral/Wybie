@@ -13,6 +13,7 @@ use serde::Serialize;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::services::ServeDir;
 
+use crate::agents::AgentToolkit;
 use crate::config::AppConfig;
 use crate::jobs::manager::JobManager;
 use crate::storage::auth_store::AuthStore;
@@ -48,9 +49,9 @@ pub struct AppState {
     pub config: AppConfig,
     pub store: JsonStore,
     pub auth: AuthStore,
-    #[allow(dead_code)]
     pub cache: DiskCache,
     pub jobs: JobManager,
+    pub agents: AgentToolkit,
 }
 
 #[derive(Serialize)]

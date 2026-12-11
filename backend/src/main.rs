@@ -1,17 +1,15 @@
+mod agents;
 mod api;
-#[allow(dead_code)]
 mod config;
 mod error;
 mod jobs;
-#[allow(dead_code)]
 mod models;
-#[allow(dead_code)]
 mod storage;
-#[allow(dead_code)]
 mod tools;
 
 use tracing_subscriber::EnvFilter;
 
+use crate::agents::AgentToolkit;
 use crate::api::{build_router, AppState};
 use crate::config::AppConfig;
 use crate::jobs::manager::JobManager;
@@ -27,11 +25,13 @@ async fn main() {
 
     let config = AppConfig::from_env();
     let address = format!("{}:{}", config.host, config.port);
+    let agents = AgentToolkit::from_config(&config);
     let state = AppState {
         store: JsonStore::new(&config.data_dir),
         auth: AuthStore::new(&config.data_dir),
         cache: DiskCache::new(&config.data_dir),
         jobs: JobManager::new(),
+        agents,
         config,
     };
 

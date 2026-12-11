@@ -1,27 +1,22 @@
-use std::collections::HashSet;
-
 use axum::extract::{Multipart, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use uuid::Uuid;
 
+use crate::agents::stylist::run_stylist;
 use crate::api::auth::resolve_request_store;
 use crate::api::AppState;
 use crate::error::AppError;
-use crate::models::garment::Garment;
 use crate::models::job::JobAcceptedResponse;
 use crate::models::outfit::{OutfitProposal, OutfitRequest};
 use crate::storage::files::save_raw_image;
-use crate::storage::json_store::JsonStore;
 
 pub const MIN_CLOSET_FOR_OUTFITS: usize = 2;
 
 const FILE_FIELD_NAME: &str = "file";
 const REF_IMAGE_PREFIX: &str = "ref-";
 const UPLOADS_URL_PREFIX: &str = "/uploads/";
-const MAX_GARMENTS_PER_OUTFIT: usize = 3;
 
 const MISSING_FILE_ERROR: &str = "Debes adjuntar una imagen en el campo 'file'.";
 const MULTIPART_READ_ERROR: &str = "No se pudo leer la imagen enviada. Verifica el formato y tamaño.";
@@ -30,15 +25,7 @@ const EMPTY_OCCASION_ERROR: &str = "La ocasión no puede estar vacía.";
 const EMPTY_STYLE_ERROR: &str = "El estilo no puede estar vacío.";
 const INVALID_REFERENCE_URL_ERROR: &str = "La URL de imagen de referencia es inválida.";
 const MIN_CLOSET_ERROR: &str = "Necesitas al menos 2 prendas en tu clóset para generar outfits.";
-const SERIALIZATION_ERROR: &str = "No se pudo preparar el resultado de los outfits.";
 const STEP_PREPARING_OUTFITS: &str = "Preparando propuestas de outfits...";
-const STEP_ANALYZING_CLOSET: &str = "Analizando tu clóset y ocasión...";
-const STEP_BUILDING_LOOKBOOK: &str = "Armando lookbook editorial...";
-const STEP_LOOKBOOK_READY: &str = "Lookbook listo.";
-const PROGRESS_ANALYZING: u8 = 45;
-const PROGRESS_BUILDING_LOOKBOOK: u8 = 85;
-const PALETTE_PRIMARY: [&str; 3] = ["#F5F1EB", "#1F1D1B", "#C5A880"];
-const PALETTE_SECONDARY: [&str; 3] = ["#E8E2D8", "#3B3531", "#8C6D46"];
 
 /// Respuesta al subir una imagen de referencia para inspirar outfits.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,9 +70,8 @@ pub async fn generate_outfits(
     let job_id = state.jobs.create_job(STEP_PREPARING_OUTFITS).await;
     let job_id_for_task = job_id.clone();
 
-    // TODO(T2.2): conectar agents::stylist::run_stylist cuando se integre feat/ai-agents
     tokio::spawn(async move {
-        run_mock_stylist_job(state, store, job_id_for_task, validated, closet).await;
+        run_stylist(state, store, job_id_for_task, validated, closet).await;
     });
     Ok((StatusCode::ACCEPTED, Json(JobAcceptedResponse { job_id })))
 }
@@ -140,85 +126,9 @@ fn validate_reference_url(raw: &str) -> Result<String, AppError> {
     Ok(trimmed.to_string())
 }
 
-async fn run_mock_stylist_job(
-    state: AppState,
-    store: JsonStore,
-    job_id: String,
-    request: OutfitRequest,
-    closet: Vec<Garment>,
-) {
-    match process_mock_outfits(&state, &store, &job_id, &request, &closet).await {
-        Ok(value) => state.jobs.complete(&job_id, STEP_LOOKBOOK_READY, value).await,
-        Err(err) => {
-            if let AppError::Internal { ref internal_detail, .. } = err {
-                tracing::error!(job_id = %job_id, detail = %internal_detail, "Error interno generando outfits");
-            }
-            state.jobs.fail(&job_id, err.to_string()).await;
-        }
-    }
-}
-
-async fn process_mock_outfits(
-    state: &AppState,
-    store: &JsonStore,
-    job_id: &str,
-    request: &OutfitRequest,
-    closet: &[Garment],
-) -> Result<Value, AppError> {
-    state.jobs.set_processing(job_id, STEP_ANALYZING_CLOSET, PROGRESS_ANALYZING).await;
-    let proposals = build_mock_proposals(request, closet);
-    state.jobs.set_processing(job_id, STEP_BUILDING_LOOKBOOK, PROGRESS_BUILDING_LOOKBOOK).await;
-    let saved = store.add_outfits(proposals).await?;
-    serde_json::to_value(&saved).map_err(|err| AppError::internal(SERIALIZATION_ERROR, err.to_string()))
-}
-
-fn build_mock_proposals(request: &OutfitRequest, closet: &[Garment]) -> Vec<OutfitProposal> {
-    let (anchors, others) = partition_closet_ids(request, closet);
-    vec![
-        OutfitProposal {
-            id: Uuid::new_v4().to_string(),
-            title: format!("Propuesta {} para {}", request.style, request.occasion),
-            garment_ids: select_outfit_ids(&anchors, &others, 0),
-            editorial_note: format!("Conjunto equilibrado de estilo {} pensado para {}.", request.style, request.occasion),
-            palette: PALETTE_PRIMARY.map(str::to_string).to_vec(),
-            missing_piece_query: None,
-        },
-        OutfitProposal {
-            id: Uuid::new_v4().to_string(),
-            title: format!("Alternativa editorial — {}", request.occasion),
-            garment_ids: select_outfit_ids(&anchors, &others, 1),
-            editorial_note: "Segunda combinación para aportar contraste y versatilidad.".into(),
-            palette: PALETTE_SECONDARY.map(str::to_string).to_vec(),
-            missing_piece_query: Some(format!("complemento {} {}", request.style, request.occasion)),
-        },
-    ]
-}
-
-fn partition_closet_ids(request: &OutfitRequest, closet: &[Garment]) -> (Vec<String>, Vec<String>) {
-    let valid_ids: HashSet<&str> = closet.iter().map(|g| g.id.as_str()).collect();
-    let mut anchors = Vec::new();
-    for anchor_id in &request.anchor_garment_ids {
-        let id = anchor_id.trim();
-        if valid_ids.contains(id) && !anchors.iter().any(|existing| existing == id) {
-            anchors.push(id.to_string());
-        }
-    }
-    let others = closet.iter().map(|g| &g.id).filter(|id| !anchors.contains(id)).cloned().collect();
-    (anchors, others)
-}
-
-fn select_outfit_ids(anchors: &[String], others: &[String], offset: usize) -> Vec<String> {
-    let limit = MAX_GARMENTS_PER_OUTFIT.max(anchors.len());
-    let mut selected = anchors.to_vec();
-    let needed = limit.saturating_sub(selected.len()).min(others.len());
-    for idx in 0..needed {
-        selected.push(others[(offset + idx) % others.len()].clone());
-    }
-    selected
-}
-
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use std::path::PathBuf;
     use std::time::Duration;
 
@@ -228,6 +138,8 @@ mod tests {
     use tokio::task::JoinHandle;
 
     use super::*;
+    use crate::agents::stylist::STEP_LOOKBOOK_READY;
+    use crate::agents::AgentToolkit;
     use crate::api::jobs::get_job;
     use crate::config::{
         AppConfig, DEFAULT_FRONTEND_ORIGIN, DEFAULT_GEMINI_MODEL, DEFAULT_HTTP_TIMEOUT_SECS,
@@ -267,11 +179,13 @@ mod tests {
             serper_api_key: None,
         };
 
+        let agents = AgentToolkit::from_config(&config);
         AppState {
             store: JsonStore::new(&data_dir),
             auth: AuthStore::new(&data_dir),
             cache: DiskCache::new(&data_dir),
             jobs: JobManager::new(),
+            agents,
             config,
         }
     }
