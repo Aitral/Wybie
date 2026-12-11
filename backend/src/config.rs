@@ -22,7 +22,7 @@ pub struct AppConfig {
     pub frontend_origin: String,
     pub gemini_api_key: Option<String>,
     pub gemini_model: String,
-    pub remove_bg_api_key: Option<String>,
+    pub poof_api_key: Option<String>,
     pub serper_api_key: Option<String>,
 }
 
@@ -41,7 +41,7 @@ impl AppConfig {
             frontend_origin: env_string("FRONTEND_ORIGIN", DEFAULT_FRONTEND_ORIGIN),
             gemini_api_key: env_optional_secret("GEMINI_API_KEY"),
             gemini_model: env_string("GEMINI_MODEL", DEFAULT_GEMINI_MODEL),
-            remove_bg_api_key: env_optional_secret("REMOVE_BG_API_KEY"),
+            poof_api_key: env_optional_secret("POOF_API_KEY"),
             serper_api_key: env_optional_secret("SERPER_API_KEY"),
         }
     }

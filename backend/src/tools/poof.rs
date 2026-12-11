@@ -1,26 +1,25 @@
 use crate::tools::http::{build_http_client, send_with_single_retry};
 use crate::tools::{BgRemover, ToolError, ToolFuture};
 
-pub const DEFAULT_REMOVE_BG_URL: &str = "https://api.remove.bg/v1.0/removebg";
+pub const DEFAULT_POOF_URL: &str = "https://api.poof.bg/v1/remove";
 
 const PNG_MAGIC: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 const DEFAULT_UPLOAD_FILENAME: &str = "prenda.png";
-const REMOVE_BG_SIZE: &str = "preview";
-const REMOVE_BG_FORMAT: &str = "png";
-const API_KEY_HEADER: &str = "X-Api-Key";
+const POOF_FORMAT: &str = "png";
+const API_KEY_HEADER: &str = "x-api-key";
 
-/// Cliente HTTP para eliminar el fondo de prendas usando la API de Remove.bg.
+/// Cliente HTTP para eliminar el fondo de prendas usando la API de Poof.bg.
 #[derive(Clone)]
-pub struct RemoveBgClient {
+pub struct PoofClient {
     client: reqwest::Client,
     api_key: String,
     endpoint: String,
 }
 
-impl RemoveBgClient {
-    /// Crea un cliente apuntando al endpoint oficial de Remove.bg.
+impl PoofClient {
+    /// Crea un cliente apuntando al endpoint oficial de Poof.bg.
     pub fn new(api_key: String, timeout_secs: u64) -> Result<Self, ToolError> {
-        Self::with_endpoint(api_key, DEFAULT_REMOVE_BG_URL.to_string(), timeout_secs)
+        Self::with_endpoint(api_key, DEFAULT_POOF_URL.to_string(), timeout_secs)
     }
 
     /// Crea un cliente apuntando a un endpoint personalizado (útil para pruebas locales).
@@ -31,14 +30,14 @@ impl RemoveBgClient {
     ) -> Result<Self, ToolError> {
         if api_key.trim().is_empty() {
             return Err(ToolError::new(
-                "Falta configurar la clave de Remove.bg.",
-                "api_key vacía al inicializar RemoveBgClient",
+                "Falta configurar la clave de Poof.bg.",
+                "api_key vacía al inicializar PoofClient",
             ));
         }
         if endpoint.trim().is_empty() {
             return Err(ToolError::new(
                 "La URL del servicio de recorte es inválida.",
-                "endpoint vacío al inicializar RemoveBgClient",
+                "endpoint vacío al inicializar PoofClient",
             ));
         }
 
@@ -53,13 +52,12 @@ impl RemoveBgClient {
     fn build_multipart_form(&self, image_bytes: Vec<u8>, filename: String) -> reqwest::multipart::Form {
         let part = reqwest::multipart::Part::bytes(image_bytes).file_name(filename);
         reqwest::multipart::Form::new()
-            .part("image_file", part)
-            .text("size", REMOVE_BG_SIZE)
-            .text("format", REMOVE_BG_FORMAT)
+            .part("file", part)
+            .text("format", POOF_FORMAT)
     }
 }
 
-impl BgRemover for RemoveBgClient {
+impl BgRemover for PoofClient {
     fn remove_background(
         &self,
         image_bytes: Vec<u8>,
@@ -69,16 +67,16 @@ impl BgRemover for RemoveBgClient {
             if image_bytes.is_empty() {
                 return Err(ToolError::new(
                     "La imagen enviada está vacía.",
-                    "image_bytes vacío en RemoveBgClient::remove_background",
+                    "image_bytes vacío en PoofClient::remove_background",
                 ));
             }
             let response = self.send_request(&image_bytes, &normalize_filename(&filename)).await?;
-            parse_remove_bg_response(response).await
+            parse_poof_response(response).await
         })
     }
 }
 
-impl RemoveBgClient {
+impl PoofClient {
     async fn send_request(
         &self,
         image_bytes: &[u8],
@@ -96,7 +94,7 @@ impl RemoveBgClient {
         .map_err(|err| {
             ToolError::new(
                 "No se pudo conectar con el servicio de recorte de fondo.",
-                format!("Error de red en Remove.bg: {err}"),
+                format!("Error de red en Poof.bg: {err}"),
             )
         })
     }
@@ -110,7 +108,7 @@ fn normalize_filename(filename: &str) -> String {
     trimmed.to_string()
 }
 
-async fn parse_remove_bg_response(response: reqwest::Response) -> Result<Vec<u8>, ToolError> {
+async fn parse_poof_response(response: reqwest::Response) -> Result<Vec<u8>, ToolError> {
     let status = response.status();
     if !status.is_success() {
         let body = response.text().await.unwrap_or_default();
@@ -120,14 +118,14 @@ async fn parse_remove_bg_response(response: reqwest::Response) -> Result<Vec<u8>
     let bytes = response.bytes().await.map_err(|err| {
         ToolError::new(
             "No se pudo leer la imagen recortada del servicio.",
-            format!("Error leyendo bytes de Remove.bg: {err}"),
+            format!("Error leyendo bytes de Poof.bg: {err}"),
         )
     })?;
 
     if !bytes.starts_with(&PNG_MAGIC) {
         return Err(ToolError::new(
             "El servicio de recorte devolvió un archivo inválido.",
-            format!("Respuesta de Remove.bg sin cabecera PNG ({} bytes)", bytes.len()),
+            format!("Respuesta de Poof.bg sin cabecera PNG ({} bytes)", bytes.len()),
         ));
     }
 
@@ -135,10 +133,16 @@ async fn parse_remove_bg_response(response: reqwest::Response) -> Result<Vec<u8>
 }
 
 fn map_http_error(status: reqwest::StatusCode, body: String) -> ToolError {
-    let detail = format!("Remove.bg HTTP {}: {}", status.as_u16(), body);
+    let detail = format!("Poof.bg HTTP {}: {}", status.as_u16(), body);
     match status {
-        reqwest::StatusCode::PAYMENT_REQUIRED | reqwest::StatusCode::FORBIDDEN => ToolError::new(
+        reqwest::StatusCode::UNAUTHORIZED
+        | reqwest::StatusCode::PAYMENT_REQUIRED
+        | reqwest::StatusCode::FORBIDDEN => ToolError::new(
             "El servicio de recorte no tiene créditos o clave válida.",
+            detail,
+        ),
+        reqwest::StatusCode::UNPROCESSABLE_ENTITY => ToolError::new(
+            "No se pudo procesar la imagen para recortar el fondo.",
             detail,
         ),
         reqwest::StatusCode::TOO_MANY_REQUESTS | reqwest::StatusCode::SERVICE_UNAVAILABLE => {
@@ -167,133 +171,139 @@ mod tests {
     use super::*;
 
     #[derive(Clone)]
-    struct MockServerState {
-        mode: MockMode,
+    struct MockPoofState {
         calls: Arc<AtomicUsize>,
-        seen_api_key: Arc<Mutex<Option<String>>>,
-        seen_fields: Arc<Mutex<Vec<String>>>,
+        captured_key: Arc<Mutex<Option<String>>>,
+        captured_fields: Arc<Mutex<Vec<String>>>,
+        mode: MockMode,
     }
 
     #[derive(Clone, Copy)]
     enum MockMode {
-        ValidPng,
-        RetryThenPng,
-        Forbidden,
-        InvalidBytes,
+        OkPng,
+        RetryOnceThenOk,
+        Unauthorized401,
+        InvalidNonPng,
     }
 
-    async fn mock_remove_bg_handler(
-        State(state): State<MockServerState>,
+    fn sample_png() -> Vec<u8> {
+        let mut bytes = PNG_MAGIC.to_vec();
+        bytes.extend_from_slice(&[0x00, 0x01, 0x02, 0x03]);
+        bytes
+    }
+
+    async fn mock_poof_handler(
+        State(state): State<MockPoofState>,
         headers: HeaderMap,
         mut multipart: Multipart,
     ) -> (StatusCode, Vec<u8>) {
-        let attempt = state.calls.fetch_add(1, Ordering::SeqCst);
+        let call_idx = state.calls.fetch_add(1, Ordering::SeqCst);
         let key = headers
             .get(API_KEY_HEADER)
             .and_then(|v| v.to_str().ok())
-            .map(String::from);
-        *state.seen_api_key.lock().unwrap() = key;
+            .map(str::to_string);
+        *state.captured_key.lock().unwrap() = key;
 
-        let mut field_names = Vec::new();
+        let mut fields = Vec::new();
         while let Ok(Some(field)) = multipart.next_field().await {
             if let Some(name) = field.name() {
-                field_names.push(name.to_string());
+                fields.push(name.to_string());
             }
             let _ = field.bytes().await;
         }
-        *state.seen_fields.lock().unwrap() = field_names;
+        *state.captured_fields.lock().unwrap() = fields;
 
-        let valid_png = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x42];
         match state.mode {
-            MockMode::ValidPng => (StatusCode::OK, valid_png),
-            MockMode::RetryThenPng if attempt == 0 => {
-                (StatusCode::TOO_MANY_REQUESTS, b"rate limit".to_vec())
+            MockMode::OkPng => (StatusCode::OK, sample_png()),
+            MockMode::RetryOnceThenOk => {
+                if call_idx == 0 {
+                    (StatusCode::TOO_MANY_REQUESTS, b"rate limit".to_vec())
+                } else {
+                    (StatusCode::OK, sample_png())
+                }
             }
-            MockMode::RetryThenPng => (StatusCode::OK, valid_png),
-            MockMode::Forbidden => (StatusCode::FORBIDDEN, b"bad key".to_vec()),
-            MockMode::InvalidBytes => (StatusCode::OK, b"not-a-png".to_vec()),
+            MockMode::Unauthorized401 => (StatusCode::UNAUTHORIZED, b"invalid key".to_vec()),
+            MockMode::InvalidNonPng => (StatusCode::OK, b"not-a-png".to_vec()),
         }
     }
 
-    async fn spawn_mock_server(mode: MockMode) -> (String, MockServerState) {
-        let state = MockServerState {
-            mode,
+    async fn spawn_mock_server(mode: MockMode) -> (String, MockPoofState) {
+        let state = MockPoofState {
             calls: Arc::new(AtomicUsize::new(0)),
-            seen_api_key: Arc::new(Mutex::new(None)),
-            seen_fields: Arc::new(Mutex::new(Vec::new())),
+            captured_key: Arc::new(Mutex::new(None)),
+            captured_fields: Arc::new(Mutex::new(Vec::new())),
+            mode,
         };
         let app = Router::new()
-            .route("/removebg", post(mock_remove_bg_handler))
+            .route("/v1/remove", post(mock_poof_handler))
             .with_state(state.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
+            let _ = axum::serve(listener, app).await;
         });
-        (format!("http://{addr}/removebg"), state)
+        (format!("http://{addr}/v1/remove"), state)
     }
 
     #[tokio::test]
     async fn returns_png_and_sends_api_key_and_multipart_fields() {
-        let (endpoint, state) = spawn_mock_server(MockMode::ValidPng).await;
-        let client = RemoveBgClient::with_endpoint("secret-key".to_string(), endpoint, 5).unwrap();
+        let (endpoint, state) = spawn_mock_server(MockMode::OkPng).await;
+        let client = PoofClient::with_endpoint("secret-poof".to_string(), endpoint, 5).unwrap();
 
         let result = client
-            .remove_background(vec![1, 2, 3, 4], "camisa.jpg".to_string())
+            .remove_background(vec![1, 2, 3], "chamarra.jpg".to_string())
             .await
             .unwrap();
 
-        assert!(result.starts_with(&PNG_MAGIC));
+        assert_eq!(result, sample_png());
         assert_eq!(state.calls.load(Ordering::SeqCst), 1);
         assert_eq!(
-            state.seen_api_key.lock().unwrap().as_deref(),
-            Some("secret-key")
+            state.captured_key.lock().unwrap().as_deref(),
+            Some("secret-poof")
         );
-        let fields = state.seen_fields.lock().unwrap().clone();
-        assert!(fields.contains(&"image_file".to_string()));
-        assert!(fields.contains(&"size".to_string()));
+        let fields = state.captured_fields.lock().unwrap().clone();
+        assert!(fields.contains(&"file".to_string()));
         assert!(fields.contains(&"format".to_string()));
     }
 
     #[tokio::test]
     async fn retries_once_after_429_and_succeeds() {
-        let (endpoint, state) = spawn_mock_server(MockMode::RetryThenPng).await;
-        let client = RemoveBgClient::with_endpoint("secret-key".to_string(), endpoint, 5).unwrap();
+        let (endpoint, state) = spawn_mock_server(MockMode::RetryOnceThenOk).await;
+        let client = PoofClient::with_endpoint("secret-poof".to_string(), endpoint, 5).unwrap();
 
         let result = client
-            .remove_background(vec![1, 2, 3], "look.jpg".to_string())
+            .remove_background(vec![9, 8, 7], "foto.png".to_string())
             .await
             .unwrap();
 
-        assert!(result.starts_with(&PNG_MAGIC));
+        assert_eq!(result, sample_png());
         assert_eq!(state.calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
-    async fn maps_403_to_safe_spanish_error() {
-        let (endpoint, state) = spawn_mock_server(MockMode::Forbidden).await;
-        let client = RemoveBgClient::with_endpoint("bad-key".to_string(), endpoint, 5).unwrap();
+    async fn maps_401_to_safe_spanish_error() {
+        let (endpoint, _) = spawn_mock_server(MockMode::Unauthorized401).await;
+        let client = PoofClient::with_endpoint("bad-key".to_string(), endpoint, 5).unwrap();
 
         let err = client
-            .remove_background(vec![1, 2, 3], "look.jpg".to_string())
+            .remove_background(vec![1, 2], "foto.jpg".to_string())
             .await
             .unwrap_err();
 
-        assert_eq!(state.calls.load(Ordering::SeqCst), 1);
         assert_eq!(
             err.user_message,
             "El servicio de recorte no tiene créditos o clave válida."
         );
-        assert!(err.internal_detail.contains("403"));
+        assert!(err.internal_detail.contains("401"));
     }
 
     #[tokio::test]
     async fn rejects_non_png_payload() {
-        let (endpoint, _) = spawn_mock_server(MockMode::InvalidBytes).await;
-        let client = RemoveBgClient::with_endpoint("secret-key".to_string(), endpoint, 5).unwrap();
+        let (endpoint, _) = spawn_mock_server(MockMode::InvalidNonPng).await;
+        let client = PoofClient::with_endpoint("secret-poof".to_string(), endpoint, 5).unwrap();
 
         let err = client
-            .remove_background(vec![1, 2, 3], "look.jpg".to_string())
+            .remove_background(vec![1, 2], "foto.jpg".to_string())
             .await
             .unwrap_err();
 

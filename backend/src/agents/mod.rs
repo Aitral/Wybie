@@ -9,11 +9,11 @@ use crate::error::AppError;
 use crate::models::{garment::Garment, outfit::{OutfitProposal, OutfitRequest}, search::FoundItem};
 use crate::tools::gemini::GeminiClient;
 use crate::tools::mock_tools::MockTools;
-use crate::tools::remove_bg::RemoveBgClient;
+use crate::tools::poof::PoofClient;
 use crate::tools::serper::SerperClient;
 use crate::tools::{BgRemover, StylistLlm, TaggedGarmentData, ToolError, ToolFuture, VisionTagger, WebScout};
 
-const ENV_REMOVE_BG: &str = "REMOVE_BG_API_KEY";
+const ENV_POOF: &str = "POOF_API_KEY";
 const ENV_GEMINI: &str = "GEMINI_API_KEY";
 const ENV_SERPER: &str = "SERPER_API_KEY";
 const FEATURE_REMOVE_BG: &str = "el recorte de fondo";
@@ -88,10 +88,10 @@ pub(crate) fn tool_to_app_error(err: ToolError) -> AppError {
 }
 
 fn build_bg_remover(config: &AppConfig) -> Arc<dyn BgRemover> {
-    let key = config.remove_bg_api_key.as_deref();
-    match init_client(key, ENV_REMOVE_BG, "RemoveBgClient", |k| RemoveBgClient::new(k, config.http_timeout_secs)) {
+    let key = config.poof_api_key.as_deref();
+    match init_client(key, ENV_POOF, "PoofClient", |k| PoofClient::new(k, config.http_timeout_secs)) {
         Some(client) => Arc::new(client),
-        None => Arc::new(MissingKeyTool { env_var: ENV_REMOVE_BG, feature: FEATURE_REMOVE_BG }),
+        None => Arc::new(MissingKeyTool { env_var: ENV_POOF, feature: FEATURE_REMOVE_BG }),
     }
 }
 
@@ -148,7 +148,7 @@ mod tests {
             frontend_origin: DEFAULT_FRONTEND_ORIGIN.to_string(),
             gemini_api_key: None,
             gemini_model: DEFAULT_GEMINI_MODEL.to_string(),
-            remove_bg_api_key: None,
+            poof_api_key: None,
             serper_api_key: None,
         }
     }
@@ -162,7 +162,7 @@ mod tests {
             .remove_background(vec![1, 2], "a.png".to_string())
             .await
             .unwrap_err();
-        assert!(bg_err.user_message.contains("REMOVE_BG_API_KEY"));
+        assert!(bg_err.user_message.contains("POOF_API_KEY"));
         assert!(bg_err.user_message.contains("MOCK_MODE=true"));
 
         let vision_err = toolkit

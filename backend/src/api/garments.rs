@@ -151,7 +151,7 @@ mod tests {
             frontend_origin: DEFAULT_FRONTEND_ORIGIN.to_string(),
             gemini_api_key: None,
             gemini_model: DEFAULT_GEMINI_MODEL.to_string(),
-            remove_bg_api_key: None,
+            poof_api_key: None,
             serper_api_key: None,
         };
 

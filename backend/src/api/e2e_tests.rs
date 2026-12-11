@@ -30,7 +30,7 @@ use crate::storage::cache::DiskCache;
 use crate::storage::json_store::JsonStore;
 use crate::storage::seed::seed_closet_if_empty;
 use crate::tools::gemini::GeminiClient;
-use crate::tools::remove_bg::RemoveBgClient;
+use crate::tools::poof::PoofClient;
 use crate::tools::serper::SerperClient;
 
 const LAN_ALLOWED_ORIGINS: &str = "http://localhost:5173, http://192.168.1.50:5173";
@@ -60,7 +60,7 @@ async fn spawn_full_server() -> (String, PathBuf, JoinHandle<()>) {
         frontend_origin: LAN_ALLOWED_ORIGINS.to_string(),
         gemini_api_key: None,
         gemini_model: DEFAULT_GEMINI_MODEL.to_string(),
-        remove_bg_api_key: None,
+        poof_api_key: None,
         serper_api_key: None,
     };
 
@@ -582,7 +582,7 @@ struct ExternalMockState {
 async fn spawn_mock_external_apis() -> (String, ExternalMockState, JoinHandle<()>) {
     let state = ExternalMockState::default();
     let app = Router::new()
-        .route("/removebg", post(mock_removebg_handler))
+        .route("/poof/v1/remove", post(mock_poof_handler))
         .route("/models/{model_action}", post(mock_gemini_handler))
         .route("/serper/shopping", post(mock_serper_shopping_handler))
         .route("/serper/search", post(mock_serper_search_handler))
@@ -599,14 +599,14 @@ async fn spawn_mock_external_apis() -> (String, ExternalMockState, JoinHandle<()
     (format!("http://{addr}"), state, handle)
 }
 
-async fn mock_removebg_handler(
+async fn mock_poof_handler(
     AxumState(state): AxumState<ExternalMockState>,
     headers: HeaderMap,
     mut multipart: Multipart,
 ) -> (StatusCode, Vec<u8>) {
     assert_eq!(
-        headers.get("X-Api-Key").and_then(|v| v.to_str().ok()),
-        Some("test-removebg-key")
+        headers.get("x-api-key").and_then(|v| v.to_str().ok()),
+        Some("test-poof-key")
     );
     while let Ok(Some(field)) = multipart.next_field().await {
         let _ = field.bytes().await;
@@ -746,13 +746,13 @@ async fn spawn_real_mode_server(mock_base: &str) -> (String, PathBuf, JoinHandle
         frontend_origin: LAN_ALLOWED_ORIGINS.to_string(),
         gemini_api_key: None,
         gemini_model: DEFAULT_GEMINI_MODEL.to_string(),
-        remove_bg_api_key: None,
+        poof_api_key: None,
         serper_api_key: None,
     };
 
-    let remove_bg = RemoveBgClient::with_endpoint(
-        "test-removebg-key".to_string(),
-        format!("{mock_base}/removebg"),
+    let poof = PoofClient::with_endpoint(
+        "test-poof-key".to_string(),
+        format!("{mock_base}/poof/v1/remove"),
         5,
     )
     .unwrap();
@@ -773,7 +773,7 @@ async fn spawn_real_mode_server(mock_base: &str) -> (String, PathBuf, JoinHandle
     )
     .unwrap();
     let agents = AgentToolkit::with_tools(
-        Arc::new(remove_bg),
+        Arc::new(poof),
         gemini.clone(),
         Arc::new(serper),
         gemini,

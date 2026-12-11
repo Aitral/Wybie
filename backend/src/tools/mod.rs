@@ -3,7 +3,7 @@ pub mod gemini_parse;
 pub mod html_meta;
 pub mod http;
 pub mod mock_tools;
-pub mod remove_bg;
+pub mod poof;
 pub mod serper;
 
 use std::future::Future;
