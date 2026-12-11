@@ -1,0 +1,96 @@
+pub mod garments;
+pub mod jobs;
+
+use axum::extract::{DefaultBodyLimit, State};
+use axum::http::{header, HeaderValue, Method};
+use axum::routing::{get, patch, post};
+use axum::{Json, Router};
+use serde::Serialize;
+use tower_http::cors::{Any, CorsLayer};
+use tower_http::services::ServeDir;
+
+use crate::config::AppConfig;
+use crate::jobs::manager::JobManager;
+use crate::storage::json_store::JsonStore;
+
+const MULTIPART_OVERHEAD_BYTES: usize = 256 * 1024;
+const MOCK_ASSETS_DIR: &str = "assets/mock";
+const UPLOADS_SUBDIR: &str = "uploads";
+const WILDCARD_ORIGIN: &str = "*";
+const HEALTH_STATUS_OK: &str = "ok";
+
+const ROUTE_HEALTH: &str = "/api/health";
+const ROUTE_GARMENTS: &str = "/api/garments";
+const ROUTE_GARMENTS_UPLOAD: &str = "/api/garments/upload";
+const ROUTE_GARMENT_BY_ID: &str = "/api/garments/{id}";
+const ROUTE_JOB_BY_ID: &str = "/api/jobs/{id}";
+const ROUTE_UPLOADS: &str = "/uploads";
+const ROUTE_MOCK_ASSETS: &str = "/assets/mock";
+
+/// Estado compartido por todos los handlers HTTP del backend.
+#[derive(Clone)]
+pub struct AppState {
+    pub config: AppConfig,
+    pub store: JsonStore,
+    pub jobs: JobManager,
+}
+
+#[derive(Serialize)]
+struct HealthResponse {
+    status: &'static str,
+    mock_mode: bool,
+}
+
+/// Construye el router HTTP principal con rutas de API, estáticos, CORS y límite de cuerpo.
+pub fn build_router(state: AppState) -> Router {
+    let body_limit = state
+        .config
+        .max_upload_bytes
+        .saturating_add(MULTIPART_OVERHEAD_BYTES);
+    let cors = build_cors_layer(&state.config.frontend_origin);
+    let uploads_dir = state.config.data_dir.join(UPLOADS_SUBDIR);
+
+    Router::new()
+        .route(ROUTE_HEALTH, get(health))
+        .route(ROUTE_GARMENTS, get(garments::list_garments))
+        .route(ROUTE_GARMENTS_UPLOAD, post(garments::upload_garment))
+        .route(
+            ROUTE_GARMENT_BY_ID,
+            patch(garments::update_garment_name).delete(garments::delete_garment),
+        )
+        .route(ROUTE_JOB_BY_ID, get(jobs::get_job))
+        .nest_service(ROUTE_UPLOADS, ServeDir::new(uploads_dir))
+        .nest_service(ROUTE_MOCK_ASSETS, ServeDir::new(MOCK_ASSETS_DIR))
+        .layer(DefaultBodyLimit::max(body_limit))
+        .layer(cors)
+        .with_state(state)
+}
+
+async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
+    Json(HealthResponse {
+        status: HEALTH_STATUS_OK,
+        mock_mode: state.config.mock_mode,
+    })
+}
+
+fn build_cors_layer(frontend_origin: &str) -> CorsLayer {
+    let base = CorsLayer::new()
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers([header::CONTENT_TYPE, header::ACCEPT]);
+
+    let trimmed = frontend_origin.trim();
+    if trimmed.is_empty() || trimmed == WILDCARD_ORIGIN {
+        return base.allow_origin(Any);
+    }
+
+    match HeaderValue::from_str(trimmed) {
+        Ok(origin) => base.allow_origin(origin),
+        Err(_) => base.allow_origin(Any),
+    }
+}
