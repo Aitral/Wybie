@@ -7,7 +7,7 @@ interface LandingViewProps {
   onNavigate: (view: WorkspaceView) => void;
 }
 
-export function LandingView({ garmentCount, onNavigate }: LandingViewProps) {
+export function LandingView({onNavigate }: LandingViewProps) {
   return (
     <div data-enter className="space-y-12">
       {/* Hero Editorial en 2 columnas */}
