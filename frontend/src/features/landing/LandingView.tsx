@@ -17,7 +17,7 @@ export function LandingView({ garmentCount, onNavigate }: LandingViewProps) {
       >
         <div className="lg:col-span-7 space-y-6">
           <p className="font-mono-tech text-xs font-bold uppercase tracking-wider text-[#0047AB]">
-            Clóset virtual con IA · Web y móvil · Sin chat
+            Clóset virtual con IA · Web y móvil
           </p>
 
           <h1 className="font-display text-4xl sm:text-5xl lg:text-6xl uppercase leading-[0.95]">
@@ -39,29 +39,6 @@ export function LandingView({ garmentCount, onNavigate }: LandingViewProps) {
               <Plus className="w-4 h-4" />
               Subir primera prenda
             </BrutalButton>
-          </div>
-
-          <div className="grid grid-cols-3 gap-3 pt-2 max-w-lg">
-            <div className="bg-[#F7F7F5] brutal-border p-3">
-              <div className="font-display text-xl tabular-nums">05</div>
-              <div className="font-mono-tech text-[11px] uppercase text-[#555552]">
-                Funciones con IA
-              </div>
-            </div>
-            <div className="bg-[#F7F7F5] brutal-border p-3">
-              <div className="font-display text-xl tabular-nums">00</div>
-              <div className="font-mono-tech text-[11px] uppercase text-[#555552]">
-                Cajas de chat
-              </div>
-            </div>
-            <div className="bg-[#F7F7F5] brutal-border p-3">
-              <div className="font-display text-xl tabular-nums">
-                {String(garmentCount).padStart(2, "0")}
-              </div>
-              <div className="font-mono-tech text-[11px] uppercase text-[#555552]">
-                Prendas listas
-              </div>
-            </div>
           </div>
         </div>
 

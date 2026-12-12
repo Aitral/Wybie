@@ -11,10 +11,10 @@ import { type ActiveView, useWybieWorkspace } from "./hooks/useWybieWorkspace";
 
 const DESKTOP_TABS: readonly { id: ActiveView; label: string }[] = [
   { id: "landing", label: "Inicio" },
-  { id: "closet", label: "01 Clóset" },
-  { id: "upload", label: "02 Subir prenda" },
-  { id: "scout", label: "03 Buscador" },
-  { id: "outfits", label: "04 Outfits" },
+  { id: "closet", label: "Clóset" },
+  { id: "upload", label: "Subir prenda" },
+  { id: "scout", label: "Buscador" },
+  { id: "outfits", label: "Outfits" },
 ];
 
 const MOBILE_TABS: readonly { id: WorkspaceView; label: string }[] = [

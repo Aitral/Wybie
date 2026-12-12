@@ -25,21 +25,21 @@ interface FeatureSectionSpec {
 const FEATURE_SECTIONS: readonly FeatureSectionSpec[] = [
   {
     id: "funcion-subir",
-    eyebrow: "Función 01 · Ingesta móvil y PC",
+    eyebrow: "Simplicidad y Rapidez",
     title: "Sube tus prendas en segundos.",
     description:
       "Toma una foto directo con la cámara del celular o arrastra archivos desde tu computadora sin escribir prompts ni conversar con un chat.",
-    highlights: ["Soporta JPG, PNG y WEBP hasta 8 MB", "Validación automática del archivo"],
+    highlights: ["Soporta JPG, PNG y WEBP hasta 8 MB", "El archivo se valida de forma automática"],
     ctaLabel: "Subir prenda",
     target: "upload",
     visual: <UploadFeatureVisual />,
   },
   {
     id: "funcion-fondos",
-    eyebrow: "Función 02 · Limpieza con IA",
+    eyebrow: "Limpieza con IA",
     title: "Limpiador automático de fondos.",
     description:
-      "Nuestra IA procesa cada fotografía en segundo plano para recortar la prenda en PNG transparente, lista para combinar como catálogo real.",
+      "Nuestra IA procesa cada fotografía en segundo plano para recortar la prenda en PNG transparente, lista para combinar con tu catálogo real.",
     highlights: ["Progreso por pasos en tiempo real", "Conserva respaldo de la foto original"],
     ctaLabel: "Probar recorte",
     target: "upload",
@@ -47,18 +47,18 @@ const FEATURE_SECTIONS: readonly FeatureSectionSpec[] = [
   },
   {
     id: "funcion-categorias",
-    eyebrow: "Función 03 · Clasificación con IA",
+    eyebrow: "Clasificación con IA",
     title: "Categorización automática y edición rápida.",
     description:
       "Nuestra IA detecta categoría, colores, estilo y temporadas automáticamente. Si quieres personalizar el nombre de una pieza, lo editas con un clic.",
-    highlights: ["Filtros por categoría en tu clóset", "Renombrado instantáneo sin recargar"],
+    highlights: ["Filtra por categoría tus prendas y clóset", "Renombrado instantáneo sin recargar"],
     ctaLabel: "Explorar clóset",
     target: "closet",
     visual: <CategorizerFeatureVisual />,
   },
   {
     id: "funcion-buscador",
-    eyebrow: "Función 04 · Búsqueda en línea",
+    eyebrow: "Búsqueda en línea",
     title: "Busca prendas por foto, texto o link.",
     description:
       "Pega un enlace de tienda, describe una prenda o sube una imagen de referencia para que nuestra IA encuentre opciones en línea y las guarde en tu clóset.",
@@ -69,7 +69,7 @@ const FEATURE_SECTIONS: readonly FeatureSectionSpec[] = [
   },
   {
     id: "funcion-outfits",
-    eyebrow: "Función 05 · Creador de outfits",
+    eyebrow: "Creador de outfits",
     title: "Creador de outfits con tu inventario real.",
     description:
       "Describe libremente qué outfit quieres, sube una imagen de inspiración o usa los botones rápidos de ocasión, temporada y estilo para recibir un Lookbook armado con tu ropa real.",
