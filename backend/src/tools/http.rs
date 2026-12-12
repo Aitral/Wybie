@@ -4,13 +4,18 @@ use std::time::Duration;
 use crate::tools::ToolError;
 
 pub const RETRY_BACKOFF_MS: u64 = 350;
+const POOL_IDLE_TIMEOUT_SECS: u64 = 30;
+const TCP_KEEPALIVE_SECS: u64 = 15;
 
 const BASE64_ALPHABET: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-/// Construye un cliente HTTP compartido con tiempo límite de espera configurado.
+/// Construye un cliente HTTP compartido con pool corto y HTTP/1.1 para evitar sockets muertos.
 pub fn build_http_client(timeout_secs: u64) -> Result<reqwest::Client, ToolError> {
     reqwest::Client::builder()
+        .pool_idle_timeout(Duration::from_secs(POOL_IDLE_TIMEOUT_SECS))
+        .tcp_keepalive(Duration::from_secs(TCP_KEEPALIVE_SECS))
+        .http1_only()
         .timeout(Duration::from_secs(timeout_secs))
         .build()
         .map_err(|err| {
@@ -60,7 +65,7 @@ pub fn is_retryable_status(status: reqwest::StatusCode) -> bool {
     )
 }
 
-/// Ejecuta una petición HTTP y reintenta exactamente una vez tras `RETRY_BACKOFF_MS` ante 429 o 503.
+/// Ejecuta una petición HTTP y reintenta una vez ante 429/503 o errores transitorios de conexión.
 pub async fn send_with_single_retry<F, Fut>(
     mut make_req: F,
 ) -> Result<reqwest::Response, reqwest::Error>
@@ -68,9 +73,11 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<reqwest::Response, reqwest::Error>>,
 {
-    let response = make_req().await?;
-    if !is_retryable_status(response.status()) {
-        return Ok(response);
+    match make_req().await {
+        Ok(response) if !is_retryable_status(response.status()) => return Ok(response),
+        Ok(_) => {}
+        Err(err) if err.is_request() || err.is_connect() => {}
+        Err(err) => return Err(err),
     }
 
     // Se usa spawn_blocking porque tokio en Cargo.toml no habilita la feature "time".
